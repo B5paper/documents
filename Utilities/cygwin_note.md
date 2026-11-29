@@ -4,6 +4,38 @@
 
 ## cache
 
+* cygwin 如何拿到 windows 剪贴板里的图片
+
+    在 Cygwin 环境下，它自带的 `/dev/clipboard`、`getclip` 等工具**只支持文本，无法直接获取 Windows 剪贴板里的图片数据**。
+
+    不过，可以通过调用 Windows 原生程序或第三方工具来实现。最直接的方法是使用 **ImageMagick** 的 `convert` 命令。
+
+    ### 方法一：使用 ImageMagick（推荐）
+
+    ImageMagick 支持直接读取 Windows 剪贴板作为输入源。如果你在 Cygwin 或 Windows 下安装了 ImageMagick，可以在终端执行：
+
+    ```bash
+    convert clipboard: output.png
+    ```
+
+    这条命令会将剪贴板里的图片保存为当前目录下的 `output.png` 文件。
+
+    **需要注意**：在 Windows 环境下，系统自带的 `C:\Windows\System32\convert.exe`（用于文件系统格式转换）可能会覆盖 ImageMagick 的 `convert` 命令。如果运行报错或行为异常，可以先用 `where convert` 确认实际调用的程序，并调整 PATH 环境变量，确保 ImageMagick 的路径优先级更高。
+
+    ### 方法二：调用 Windows 程序（如 IrfanView）
+
+    如果不想安装 ImageMagick，也可以利用 Windows 下支持命令行截图/粘贴的图形软件。例如，在 Emacs/Org-mode 的相关实践中，有人使用 IrfanView 来实现：
+
+    ```bash
+    i_view32.exe /clippaste /convert=output.jpg
+    ```
+
+    这同样是将剪贴板内容直接转换并保存为图片文件。
+
+    ### 为什么不能直接用 Cygwin 自带工具
+
+    Cygwin 的剪贴板集成（如 `/dev/clipboard`）在设计上主要处理文本流。Cygwin 官方邮件列表也多次确认，对于文件资源管理器中“复制文件”这类非文本剪贴板格式，`/dev/clipboard` 和 `getclip` 都无法读取，更不用说图片这种二进制格式了。
+
 * 首次使用 cygwin 的坑与配置
 
     * `cd ~`发现无法进入，因为刚装完 cygwin 只有`/home`目录，没有`/home/<user>`目录

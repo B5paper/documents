@@ -2,6 +2,50 @@
 
 ## cache
 
+* img-paste.vim
+
+    <https://github.com/img-paste-devs/img-paste.vim>
+
+    <https://vimawesome.com/plugin/md-img-paste-vim>
+
+    可以使用`\ + p`在 markdown 文件里将粘贴板里的图片保存到指定路径下，然后插入到 md 中当前行。
+
+    试了试，在 cygwin 里不行，因为 xclip 无法捕捉 windows 剪切板里的图片内容。
+
+* 我在 vim 里编辑 markdown 文件，有时我需要把一些外部资料里的截图插入到 md 里，有没有什么常用方法
+
+    在 Vim 里把截图插入 Markdown，最常用的方法是借助插件，让 Vim 能够读取系统剪贴板中的图片，自动保存到本地并插入图片链接。这样你只需截图、按一个快捷键，就能完成插入，省去了手动保存、输入路径的麻烦。
+
+    ### 常用插件方案
+
+    根据你使用的是 Vim 还是 Neovim，以及操作系统，可以选择不同的插件。
+
+    **1. 经典 Vim 插件：`md-img-paste.vim` 或 `img-paste.vim`**
+    这两个插件用法类似，都支持 Vim 和 Neovim。安装后，在 Markdown 文件中按下配置好的快捷键，插件会提示你输入文件名（或直接回车用默认名），然后把剪贴板里的图片保存到你指定的目录，并自动在光标处插入类似 `![](图片路径)` 的语法。
+
+    配置示例（使用 `md-img-paste.vim`）：
+    ```vim
+    " 在 .vimrc 中配置
+    let g:mdip_imgdir = '.' " 设置图片保存目录，比如当前目录或 assets 目录
+    autocmd FileType markdown nmap <buffer><silent> <leader>i :call mdip#MarkdownClipboardImage()<CR>
+    ```
+    这样设置后，在 Markdown 文件里按 `<leader>i` 就能粘贴图片了。
+
+    **2. Neovim 用户：`img-clip.nvim`**
+    如果你用 Neovim，这个插件功能更现代，支持从剪贴板粘贴、拖拽图片，还能针对不同项目进行配置。它通常需要系统安装相应的剪贴板工具，例如 Linux (X11) 下的 `xclip`，或 macOS 下的 `pngpaste`。安装后，一般会映射一个像 `<leader>p` 这样的快捷键来执行 `PasteImage` 命令。
+
+    **3. 远程/SSH 场景：`pasteimg.nvim`**
+    如果你经常通过 SSH 在远程服务器上编辑文件，普通插件无法读取你本地电脑的剪贴板。`pasteimg.nvim` 提供了一个变通方案：在本地将图片转为 Base64 文本，粘贴到远程的 Neovim 中，再执行命令将其还原为图片文件并插入链接。
+
+    ### 关键准备工作
+
+    无论用哪个插件，通常都需要确保系统安装了对应的剪贴板工具，插件才能工作：
+    *   **Linux (X11)**：`xclip`
+    *   **Linux (Wayland)**：`wl-clipboard`
+    *   **macOS**：`pngpaste`
+
+    另外，记得在插件配置中设置好图片的保存目录（如 `assets/` 或 `images/`），这样插入的链接路径才会整洁。
+
 * vim 中 ctrl + w，> 增加子窗口的大小，每次只能增大一格，非常慢。有没有连续增大的办法
 
     有的，而且不止一种办法。最直接的是用**数字前缀**，如果你希望“按住一个键就能连续调整”，则需要通过**自定义映射**或**插件**来实现。
