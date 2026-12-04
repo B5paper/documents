@@ -2,6 +2,223 @@
 
 ## cache
 
+* latex 如何写 box 方框的数字
+
+    在 LaTeX 中写方框数字，常见方式有以下几种：
+
+    ## 1. 使用 `\boxed{}`（amsmath 宏包）
+
+    最常用，适合公式中的单个数字或表达式：
+
+    ```latex
+    \documentclass{article}
+    \usepackage{amsmath}
+    \begin{document}
+
+    \[
+    \boxed{1} \quad \boxed{42} \quad \boxed{3.14}
+    \]
+
+    行内也可以用：\(\boxed{5}\)
+
+    \end{document}
+    ```
+
+    ## 2. 使用 `\fbox{}`
+
+    普通文本模式下的方框，也可用于数学：
+
+    ```latex
+    \fbox{1} \quad \fbox{42}
+    ```
+
+    在数学公式中：
+
+    ```latex
+    \[
+    \fbox{$1$}
+    \]
+    ```
+
+    ## 3. 带颜色/圆角的方框
+
+    用 `tcolorbox` 或 `tikz`：
+
+    ```latex
+    \usepackage{tcolorbox}
+    \tcbox{$1$}          % 彩色方框
+    \tcbox[colframe=red]{$2$}
+    ```
+
+    ## 4. 编号列表中的方框数字
+
+    如果需要“①②③”这种带圈或带框序号，可用：
+
+    ```latex
+    \usepackage{pifont}
+    \ding{172} % ①
+    ```
+
+    或用 `enumitem` 自定义标签：
+
+    ```latex
+    \usepackage{enumitem}
+    \begin{enumerate}[label=\fbox{\arabic*}]
+      \item 第一项
+      \item 第二项
+    \end{enumerate}
+    ```
+
+    ## 5. 表格/矩阵中方框数字
+
+    ```latex
+    \[
+    \begin{matrix}
+    \boxed{1} & \boxed{2} \\
+    \boxed{3} & \boxed{4}
+    \end{matrix}
+    \]
+    ```
+
+    **总结**：公式里用 `\boxed{}`（需 `amsmath`），文本里用 `\fbox{}`，需要美观彩色框用 `tcolorbox` 的 `\tcbox{}`。
+
+* 在 aligned 环境里，& 是对齐点，每一行按 & 分成左右两列，左列右对齐、右列左对齐。
+
+* 详细讲讲 latex 中 alignedat 的用法
+
+    在 LaTeX 的 `amsmath` 宏包中，`alignedat` 是一个用于**在公式内部实现多列精确对齐**的环境。它最核心的特点是：**列与列之间的间距完全由你手动控制，系统不会自动添加额外的空白**。
+
+    ### 核心用法与参数
+
+    `alignedat` 必须带有一个**必选参数**，用于指定对齐的列数（即“对齐结构”的数量）。
+
+    ```latex
+    \begin{alignedat}[垂直位置]{列数}
+      ...
+    \end{alignedat}
+    ```
+
+    - **`{列数}`**：指定对齐的组数。每一组通常包含一个右对齐和一个左对齐的部分（由 `&` 分隔）。如果你有 `n` 列，那么每行通常需要 `2n-1` 个 `&` 符号。
+    - **`[垂直位置]`**：可选参数，用于控制该结构相对于周围文本的垂直对齐方式，可取 `t`（顶部）、`c`（居中，默认）或 `b`（底部）。
+
+    ### 与 `alignat` 的关键区别
+
+    你可能会混淆 `alignedat` 和 `alignat`。它们的关系类似于 `aligned` 和 `align`：
+    - **`alignat`** 是**独立的显示公式环境**，会占据整行宽度，通常用于带编号的公式。
+    - **`alignedat`** 是**内部构建块**，它生成的公式块宽度紧贴内容，可以嵌套在 `equation`、`$$...$$` 或其他数学环境内部使用。如果你不需要公式编号，或者想把多列对齐结构作为一个整体放在一个公式里，就用 `alignedat`。
+
+    ### 间距控制：手动设置是关键
+
+    `alignedat` **不会**自动在列之间插入空格。为了让公式看起来不拥挤，你需要在代码里手动加入间距命令（如 `\quad`、`\qquad` 或 `\,`）。
+
+    **示例**：对比 `aligned`（自动加空格）和 `alignedat`（手动控制）的效果。
+
+    ```latex
+    % 使用 aligned（系统会自动添加列间距）
+    \begin{equation*}
+    \begin{aligned}
+    x &= 1 & y &= 2 \\
+    z &= 3 & w &= 4
+    \end{aligned}
+    \end{equation*}
+
+    % 使用 alignedat（需要手动加 \quad 才好看）
+    \begin{equation*}
+    \begin{alignedat}{2}
+    x &= 1 \quad & y &= 2 \\
+    z &= 3 \quad & w &= 4
+    \end{alignedat}
+    \end{equation*}
+    ```
+
+    在上面的 `alignedat` 例子中，`&` 的排布逻辑是：第1个 `&` 标记第一列的右对齐点（`=` 前），第2个 `&` 标记第一列结束并开始第二列，第3个 `&` 标记第二列的右对齐点。`\quad` 被放在第一列的末尾，用来产生视觉上的分隔。
+
+    ### 典型场景：多列方程对齐
+
+    当你有一组方程，希望同时按多个位置（例如变量、等号、注释）对齐时，`alignedat` 非常有用。
+
+    ```latex
+    \begin{equation*}
+    \begin{alignedat}{3}
+    3a + 4b &= 5, \quad & c - d &= 4, \quad & 4x + 5y &= 7, \\
+    a - b &= 9, \quad & 6c + 8d &= 3, \quad & 9x - 24y &= 0
+    \end{alignedat}
+    \end{equation*}
+    ```
+    *注意*：这里指定了 `{3}`，表示有 3 组对齐结构。每行末尾的 `\quad` 是为了在视觉上区分这三组独立的方程。
+
+    ### 注意事项
+
+    1.  **不能分页**：`alignedat` 生成的内容是一个不可分割的盒子，因此它内部**不支持** `\displaybreak` 或 `\allowdisplaybreaks`，无法在公式中间自动换页。
+    2.  **`&` 数量要匹配**：如果某一行中 `&` 的数量超过了参数所允许的最大值，LaTeX 会报错 “Extra & on this line”。
+
+* 详细讲讲 latex 中 array 的用法
+
+    `array` 环境是 LaTeX 中用于排版数学数组或矩阵的基础工具。它本质上是一个**只能在数学模式**下使用的表格环境，与文本模式下的 `tabular` 环境非常相似，但在细节上有关键区别。
+
+    ### 基本语法与核心规则
+
+    一个标准的 `array` 环境写法如下：
+
+    ```latex
+    \begin{array}{列格式}
+      条目1 & 条目2 & 条目3 \\
+      条目4 & 条目5 & 条目6
+    \end{array}
+    ```
+
+    *   **数学模式限制**：`array` 必须用在数学环境中，例如 `equation`、`\[ ... \]` 或 `$ ... $`。它不能直接在文本模式下使用。
+    *   **列格式（必填参数）**：紧跟在 `\begin{array}` 后面的 `{...}` 是必填的，用于定义列的对齐方式。
+        *   `l`：左对齐
+        *   `c`：居中对齐
+        *   `r`：右对齐
+        *   `|`：绘制竖线
+        *   例如 `{lcr}` 表示三列，分别左对齐、居中、右对齐；`{c|c}` 表示两列居中，中间用竖线隔开。
+    *   **分隔符**：列与列之间用 `&` 分隔，行与行之间用 `\\` 换行。
+    *   **内容模式**：`array` 中的条目默认按**数学模式**（textstyle）排版。如果你需要在一列中输入普通文本，可以使用 `p{宽度}` 作为列格式，该列的内容会切换回文本模式。
+
+    ### 与 `tabular` 环境的关键区别
+
+    虽然语法相似，但 `array` 有两个独有特性：
+    1.  **内容模式**：`tabular` 默认是文本模式，而 `array` 默认是数学模式（除非使用 `p` 列）。
+    2.  **列间距参数**：`array` 的列间距由 `\arraycolsep` 控制（默认 5pt，即两列之间默认有 10pt 空隙），而 `tabular` 使用的是 `\tabcolsep`。
+
+    ### 常用场景与进阶技巧
+
+    #### 1. 配合定界符（矩阵/行列式）
+    `array` 本身不产生括号。要得到带括号的矩阵或行列式，通常需要在 `array` 外部手动加上 `\left` 和 `\right` 命令，或者直接使用 `amsmath` 宏包提供的专用环境（如 `pmatrix`、`bmatrix`、`vmatrix`），它们内部其实就是封装好的 `array`。
+
+    **手动加括号示例**：
+    ```latex
+    \left(
+    \begin{array}{cc}
+      a & b \\
+      c & d
+    \end{array}
+    \right)
+    ```
+
+    #### 2. 绘制线条
+    *   **竖线**：直接在列格式中写 `|`，例如 `\begin{array}{c|c}`。
+    *   **横线**：在行与行之间使用 `\hline` 命令，例如：
+        ```latex
+        \begin{array}{c}
+        a \\ \hline
+        b
+        \end{array}
+        ```
+    *   **虚线**：如果需要绘制虚线，需要引入 `arydshln` 宏包。竖虚线在列格式中用 `:` 表示，横虚线使用 `\hdashline` 命令。
+
+    #### 3. 调整行高与间距
+    *   **局部调整**：如果某一行包含了分数或高个子符号，显得拥挤，可以在换行符 `\\` 后加可选参数，例如 `\\[0.5em]` 来增加该行下方的额外间距。
+    *   **全局调整**：如果需要整体拉大行距，可以在环境前使用 `\renewcommand{\arraystretch}{1.5}`（默认值为 1）。
+
+    #### 4. 垂直对齐位置（可选参数）
+    默认情况下，`array` 相对于周围的文本是垂直居中的。你也可以在 `\begin{array}` 后紧跟一个可选参数 `[t]` 或 `[b]`，使其顶部或底部与当前行的基线对齐。
+
+    ### 补充建议
+    对于标准的矩阵、行列式排版，强烈建议直接使用 **`amsmath` 宏包**提供的环境（`pmatrix`、`bmatrix`、`vmatrix` 等），它们已经自动处理好了括号的缩放和间距，比手动用 `array` 加 `\left/\right` 更省事且不易出错。
+
 * latex 中，同或怎么写
 
     在 LaTeX 中，**同或**（XNOR）符号通常用 `\odot` 或 `\leftrightarrow` 表示，具体取决于你想要的样式：
@@ -472,6 +689,7 @@
         ```
         \texttt{||}
         ```
+
 * 详细讲讲 latex 中 \begin{align} 与 \begin{aligned} 有什么不同
 
     在 LaTeX 中，`align` 和 `aligned` 名字虽然像，但它们的**角色**和**脾气**完全不同。简单来说，一个是“独立大户”，一个是“随和插件”。

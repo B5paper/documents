@@ -4,6 +4,28 @@
 
 ## cache
 
+* GNOME 字符映射表 (gucharmap)
+
+    `sudo apt install gucharmap`
+
+    运行：
+
+    `gucharmap`
+
+    可以复制字符，再粘贴到需要的地方。常用的特殊符号在 common 字符集里
+
+* 水杉输入法
+
+    <https://msime.app/>
+
+* 重启 ibus
+
+    `ibus restart`
+
+    启动 ibus:
+
+    `ibus-daemon -drx &`
+
 * ibus 中的`mod`键是 alt 键
 
 * 给 ubuntu 下 wayland 设置分辨率，目前似乎没有什么比较好的办法
