@@ -2,6 +2,47 @@
 
 ## cache
 
+* 门级结构描述
+
+    ```verilog
+    and  // 与门
+    nand  // 与非门
+    nor  // 或非门
+    or  // 或门
+    xor  // 异或门
+    xnor  // 异或非门
+    buf  // 缓冲器
+    not  // 非门
+    ```
+
+    语法：
+
+    ```verilog
+    <门的类型> [<驱动能力><延时>] <门实例> [,<门实例2>,...,<门实例n>];
+    ```
+
+* 只有最左值的 x / z 会被扩展
+
+    example:
+
+    ```verilog
+    reg [7:0]V
+    initial begin
+        V = 8'b0;  // 8'b0000_0000
+        V = 8'b1;  // 8'b0000_0001
+        V = 8'bX;  // 8'bXXXX_XXXX
+        V = 8'BZX;  // 8'bZZZZ_ZZZX
+        V = 8'BXXZZ;  // 8'BXXXX_XXZZ
+        V = 8'b1x;  // 8'b0000_001X
+    end
+    ```
+
+* 位拼接运算符必须指明位数，若不指明则隐含着为 32 位的二进制数（即整数）
+
+    example:
+
+    `{1,0}`等价于`64'H0000000010000000`
+
 * 使 led 闪烁的一份 verilog 代码
 
     `top.v`:
@@ -111,8 +152,6 @@
         ```
 
     2. verilog 代码中 initial 模块不可综合，必须使用复位信号进行赋初值。
-
-* 目前看到 123 页第 17 题，因为忘了触发器的定义，所以暂时不看了。
 
 * synth
 
@@ -4619,6 +4658,8 @@ number of $stop calls needed before exit. Defaults to 1.
     5. 开关级（switch-level）
 
         描述器件中和储存节点以及它们之间连接的模型。
+
+    其中，系统级、算法级和 RTL 级属于行为级，门级属于结构级。
 
 * 逻辑网表：edif 文件
 
