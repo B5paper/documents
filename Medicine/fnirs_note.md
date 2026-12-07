@@ -2,6 +2,33 @@
 
 ## cache
 
+* .nii 文件如何打开
+
+    `.nii` 文件是神经影像学中常用的 NIfTI 格式，本质是三维或四维医学图像数据（如 MRI、CT 扫描）。普通图片查看器打不开，需要专用的医学影像软件。
+
+    根据你的使用习惯，主要有以下几种打开方式：
+
+    ### 🖥️ 图形界面软件（推荐，最直观）
+
+    如果你不想写代码，用下面这些免费软件最方便，通常支持拖拽或通过菜单打开。
+
+    *   **3D Slicer**：功能非常全面的开源医学影像平台。打开后点击 `File > Add Data` 选择文件即可，还能进行三维重建和分割。
+    *   **ITK-Snap**：专注于三维重建和分割的免费软件，在神经影像领域很常用。
+    *   **FSLeyes**：如果你处理的是 MRI 数据（尤其是 FSL 软件套件的用户），这个查看器非常专业。
+    *   **NiftiView**：主打简单易用，支持拖拽打开，适合快速浏览。
+
+    ### 🐍 编程或命令行工具（适合自动化或集成）
+
+    如果你习惯用 Python 或需要批量处理，可以通过代码查看。
+
+    *   **vini**：一个轻量级的 Python 查看器，安装后直接在终端输入 `vini 你的文件.nii` 就能弹窗显示。
+    *   **napari + 插件**：napari 是 Python 的多维图像查看器。安装 `napari-nifti-viewer` 插件后，可以在界面里加载 `.nii` 并查看详细的头文件信息和统计值。
+    *   **在代码中读取**：通常使用 `nibabel` 库来读取数据数组，但需要配合 matplotlib 等库才能显示图像。
+
+    另外，如果你有 MATLAB，也可以使用 JNIfTI 工具箱或 NIfTI Studio 来读取和查看。
+
+    如果你只是想快速看一眼图像，建议直接下载 **3D Slicer** 或 **ITK-Snap**，安装后拖入文件即可。
+
 * Calculating the Scalp Coupling IndexÁ
 
     <https://doc.ibs.tu-berlin.de/cedalion/doc/dev/examples/signal_quality/20_scalp_coupling_index.html>

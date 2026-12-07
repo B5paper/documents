@@ -6,6 +6,59 @@ Ref:
 
 ## cache
 
+* 详细讲讲 linux 中 wait_event_interruptible 的用法
+
+    `wait_event_interruptible` 是 Linux 内核中用于**可被信号中断的睡眠等待**的核心宏。它的核心作用是：让当前进程在指定的等待队列上睡眠，直到条件变为真，**或者**被信号唤醒。
+
+    ### 核心机制与返回值
+
+    它的行为逻辑是：如果条件不满足，进程进入 `TASK_INTERRUPTIBLE` 状态并让出 CPU；一旦被唤醒，它会再次检查条件。与 `wait_event` 不同，如果睡眠期间收到了信号，它会立即返回，而不是忽略信号继续死等。
+
+    - **返回值**：如果条件变为真，返回 `0`；如果被信号打断，返回 `-ERESTARTSYS`。
+    - **防丢唤醒**：该宏内部会先将当前任务加入等待队列，再检查条件，从而避免了“在检查条件后、真正睡眠前”事件发生导致的丢失唤醒（lost wakeup）竞态。
+
+    ### 基本用法与代码示例
+
+    通常的配对用法是：`wait_event_interruptible` 搭配 `wake_up_interruptible`。
+
+    **等待侧（消费者/读取侧）：**
+    ```c
+    // 定义并初始化等待队列头（通常在设备结构体中）
+    wait_queue_head_t my_wq;
+    init_waitqueue_head(&my_wq);
+
+    // 等待条件 data_ready 变为真
+    if (wait_event_interruptible(my_wq, data_ready)) {
+        // 返回非0，说明是被信号打断的（-ERESTARTSYS）
+        // 此时 data_ready 可能依然为假，必须处理信号或返回用户态
+        return -ERESTARTSYS; 
+    }
+    // 走到这里说明条件满足，数据已准备好
+    ```
+
+    **唤醒侧（生产者/中断处理侧）：**
+    ```c
+    // 1. 先修改条件变量
+    data_ready = 1;
+    // 2. 再唤醒等待队列（建议使用 _interruptible 版本以匹配）
+    wake_up_interruptible(&my_wq);
+    ```
+    **关键点**：必须先改变条件变量的值，然后再调用唤醒函数。如果只调用 `wake_up` 而不改变条件，被唤醒的进程检查条件后会发现依然不满足，从而再次进入睡眠。
+
+    ### 关键注意事项
+
+    1.  **必须检查返回值**：这是使用该宏最容易出错的地方。由于它可能被信号（如 `Ctrl+C` 产生的 `SIGINT`）打断，你**不能**在它返回后直接假设条件已经成立。如果返回非零，通常意味着需要向上层返回 `-ERESTARTSYS`，让系统调用重新开始或处理信号。
+    2.  **与 `wake_up` 的配对**：虽然 `wake_up` 也能唤醒处于 `TASK_INTERRUPTIBLE` 状态的进程，但为了语义清晰和一致性，通常建议 `wait_event_interruptible` 与 `wake_up_interruptible` 成对使用。
+    3.  **适用场景**：当你实现的阻塞操作（如读取设备数据）**期望**能够被用户信号（如 `Ctrl+C`）中止时，应使用此宏。如果你确定等待的事件是系统关键路径上“必须发生”且不可中断的，则不应使用此宏（可考虑 `wait_event` 或 `wait_event_killable`）。
+
+    ### 常见变体
+
+    除了基础版本，内核还提供了带超时的版本：
+    - **`wait_event_interruptible_timeout(wq, condition, timeout)`**：在给定 `timeout`（jiffies）内等待。如果超时，返回 `0`；如果条件满足，返回剩余 jiffies；如果被信号打断，返回 `-ERESTARTSYS`。
+
+    ---
+    **顺便一提**：如果你是在编写字符设备驱动或内核模块，需要我提供一个包含完整读写逻辑（包含互斥锁与等待队列）的代码片段作为参考吗？
+
 * 详细讲讲 register_kprobe
 
     `register_kprobe` 是 Linux 内核 Kprobes 机制的核心注册函数，用于在几乎任意内核代码地址动态插入一个断点，并在触发时调用你指定的处理函数。它的本质是**在运行时修改内核指令流**，因此理解其工作原理与限制条件比记住函数原型更重要。

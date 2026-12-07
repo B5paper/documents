@@ -2,6 +2,95 @@
 
 ## cache
 
+* 逻辑非用 latex 怎么写
+
+    逻辑非在 LaTeX 中常用以下几种写法：
+
+    1. **`\neg`**（最常用）
+       \[
+       \neg P
+       \]
+       代码：`\neg P`
+
+    2. **`\lnot`**（与 `\neg` 等价）
+       \[
+       \lnot P
+       \]
+       代码：`\lnot P`
+
+    3. **`\sim`**（有时用于表示“非”，但更多表示等价关系）
+       \[
+       \sim P
+       \]
+       代码：`\sim P`
+
+    推荐使用 **`\neg`**，例如：
+
+    ```latex
+    \neg P \quad \neg (P \land Q)
+    ```
+
+    如果你指的是编程/逻辑学中的“逻辑非”符号（¬），就用 `\neg`。
+
+* 异或和同或用 latex 怎么写
+
+    在 LaTeX 中，**异或**和**同或**没有像 `\neg` 那样统一的内置命令，常用写法如下：
+
+    ## 异或（XOR）
+
+    1. **`\oplus`**（最常用）
+       \[
+       P \oplus Q
+       \]
+       代码：`P \oplus Q`
+
+    2. **`\veebar`**（逻辑学中常用）
+       \[
+       P \veebar Q
+       \]
+       代码：`P \veebar Q`
+
+    3. **`\underline{\lor}`**（较少用）
+       \[
+       P \underline{\lor} Q
+       \]
+       代码：`P \underline{\lor} Q`
+
+    ## 同或（XNOR）
+
+    1. **`\odot`**（常用）
+       \[
+       P \odot Q
+       \]
+       代码：`P \odot Q`
+
+    2. **`\leftrightarrow` / `\iff`**（表示“当且仅当”，逻辑等价）
+       \[
+       P \leftrightarrow Q
+       \]
+       代码：`P \leftrightarrow Q`
+
+    3. **`\overline{\oplus}`**（对异或取反，字面意义的同或）
+       \[
+       P \overline{\oplus} Q
+       \]
+       代码：`P \overline{\oplus} Q`
+
+    ## 推荐写法
+
+    ```latex
+    % 异或
+    P \oplus Q \quad P \veebar Q
+
+    % 同或
+    P \odot Q \quad P \leftrightarrow Q
+    ```
+
+    说明：
+    - 数字电路/布尔代数中，异或常用 `\oplus`，同或常用 `\odot`。
+    - 逻辑学中，异或常用 `\veebar`，同或/等价常用 `\leftrightarrow`。
+    - `\oplus`、`\odot`、`\veebar` 需要 `amssymb` 宏包（`\veebar` 在 `amssymb` 中）。
+
 * latex 如何写 box 方框的数字
 
     在 LaTeX 中写方框数字，常见方式有以下几种：
