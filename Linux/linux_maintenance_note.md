@@ -6,6 +6,230 @@
 
 ## cache
 
+* 只有`intel_iommu=on`，没有`iommu=on`或`amd_iommu=on`
+
+    amd 的 iommu，在 bios 里选择开启或关闭，无法在 grub 里更改 (IOMMU or AMD-Vi)。
+
+    `iommu`相关的参数只有`iommu=force`, `iommu=pt`, `iommu=off`
+
+    `iommu=` is primarily an **x86 architecture**-specific kernel parameter used to control the initialization and behavior of the IOMMU (Input/Output Memory Management Unit). Note that it does **not** include `on`; to enable IOMMU on Intel platforms, you should use `intel_iommu=on` (as discussed earlier).
+
+    Below are the main options for `iommu=` on x86, based on official kernel documentation:
+
+    ### Core Control Options
+
+    *   **`off`**: Disables and does not initialize any type of IOMMU.
+    *   **`force`**: Forces the use of hardware IOMMU, even when it is not needed (for example, when memory is less than 3GB).
+    *   **`noforce`**: Does not force the use of hardware IOMMU when it is not needed. This is the **default behavior**.
+    *   **`pt`**: Sets **passthrough mode** as the default. This is equivalent to `iommu.passthrough=1`. In this mode, DMA uses the physical address directly (bypassing IOMMU translation), but interrupt remapping is still enabled. This is typically used to reduce performance overhead or to resolve compatibility issues with certain devices.
+    *   **`nopt`**: Sets the default to **translation mode**. This is equivalent to `iommu.passthrough=0`.
+
+    ### Merging and Error Handling
+
+    *   **`merge` / `biomerge`**: Enables scatter-gather (SG) merging. These imply `force` and are experimental options.
+    *   **`nomerge`**: Disables scatter-gather merging.
+    *   **`panic`**: The kernel panics when an IOMMU overflow occurs.
+    *   **`nopanic`**: Does not panic when an IOMMU overflow occurs.
+
+    ### Special Mode
+
+    *   **`soft`**: Uses software bounce buffering (SWIOTLB). This can be used to prevent the use of available hardware IOMMU. This is the default behavior on some Intel machines.
+
+    ### AMD GART-Specific Options (Legacy)
+    These options only apply to older AMD GART hardware IOMMU (controlled by `CONFIG_GART_IOMMU`) and are typically not applicable in modern environments:
+    *   `<size>`: Sets the size of the remapping area.
+    *   `allowed` / `force`: Overrides IOMMU shutdown workarounds for specific chipsets.
+    *   `fullflush` / `nofullflush`: Controls whether to flush on every allocation.
+    *   `memaper[=<order>]`: Allocates a dedicated aperture on RAM.
+    *   `noagp`: Prevents IOMMU from touching the AGP aperture.
+
+    ### Other Related Parameters (Not `iommu=` Options but Commonly Used)
+    In addition to the options above, the kernel documentation also lists some related independent parameters that are often used in conjunction with `iommu=`:
+    *   **`iommu.passthrough=`**: Sets the DMA bypass mode (`0` disables bypass, `1` enables bypass).
+    *   **`iommu.strict=`**: Controls TLB invalidation behavior (`0` for lazy mode, `1` for strict mode).
+    *   **`iommu.forcedac=`**: Controls IOVA allocation policy (`0` prioritizes 32-bit addresses, `1` forces the full range).
+
+    If you are troubleshooting IOMMU passthrough or performance issues, try `iommu=pt` first, as it enables devices to use physical addresses directly while retaining interrupt remapping functionality.
+
+* 如何让指定的设备 bypass iommu?
+
+    要让**指定的单个设备**绕过 IOMMU（即使用直通/恒等映射模式），Linux 内核**并没有提供一个可以直接在启动参数里指定设备 BDF 的标准选项**。
+
+    `iommu=pt` 是一个**全局**设置，它会作用于所有支持该模式的设备，而不是只针对某一个。不过，根据你的具体目的，有几种不同的路径可以实现“特定设备绕过”的效果。
+
+    ### 方案一：运行时通过 Sysfs 修改（适用于驱动兼容性调试）
+
+    如果你是因为某个设备驱动与 IOMMU 翻译模式不兼容（导致 DMA 错误），想单独让它走直通模式，可以尝试在系统运行时操作。但这通常需要先解绑驱动，操作有风险。
+
+    根据内核社区讨论，思路是向设备的 IOMMU 组属性写入 `identity`（恒等映射/直通）：
+    ```bash
+    # 假设设备路径为 /sys/bus/pci/devices/0000:03:00.0/
+    # 你需要向该设备所在 iommu_group 的 type 文件写入 identity
+    echo identity > /sys/bus/pci/devices/0000:03:00.0/iommu_group/type
+    ```
+    **注意**：这个操作必须在设备驱动未活跃使用该设备时进行（通常需要先 `unbind` 驱动），否则改变 DMA 映射方式可能导致系统崩溃或数据损坏。对于根文件系统所在的设备，不要尝试此操作。
+
+    ### 方案二：使用 `vfio-pci` 绑定（适用于虚拟机直通）
+
+    如果你的目的是将该设备**完全交给虚拟机使用**（PCI Passthrough），那么“绕过 IOMMU”并非正确目标。正确的做法是让该设备绑定到 `vfio-pci` 驱动，由 VFIO 框架接管，IOMMU 会为该设备建立安全的隔离域，而不是绕过。
+
+    你可以通过启动参数按 **Vendor:Device ID** 或 **PCI 地址** 来指定设备：
+    *   **按 ID 指定**（如果该 ID 在系统中唯一）：`vfio-pci.ids=1b4b:9230`
+    *   **按地址指定**（如果有多块同型号设备）：`vfio-pci.addrs=0000:05:00.0`
+
+    配置后，该设备在开机时就会被 `vfio-pci` 接管，宿主机不再使用它，从而可以安全地分配给虚拟机。
+
+    ### 方案三：全局 `iommu=pt`（最接近“绕过”的简单方案）
+
+    如果你能接受**让所有设备**都默认使用直通映射（仅对支持足够 DMA 位宽的设备生效），可以直接使用 `iommu=pt`。这通常是解决某些设备 DMA 报错或提升宿主机 I/O 性能的首选尝试方案。
+
+    ### 为什么不建议追求“单设备绕过”
+
+    在标准内核中，实现单设备粒度的绕过非常困难，因为：
+    1.  **没有标准启动参数**：曾有内核开发者提议增加类似 `iommu=pt_force=domain:bus` 的参数来强制特定总线直通，但这并未成为上游标准功能，且主要针对的是操作系统无法枚举的“幽灵设备”。
+    2.  **安全性**：IOMMU 的核心作用是隔离。允许单个普通设备绕过 IOMMU 会削弱系统安全性。对于虚拟机直通场景，标准做法是利用 IOMMU 进行隔离保护，而非绕过它。
+
+    **总结**：如果你是想解决驱动 DMA 问题，优先尝试全局 `iommu=pt`；如果是做虚拟机直通，请使用 `vfio-pci.ids` 绑定设备，不要试图绕过 IOMMU。
+
+    * "iommu=pt 是一个全局设置，它会作用于所有支持该模式的设备", 如何让设备不支持这个模式？我是硬件设备厂商和驱动开发者
+
+        作为硬件设备厂商或驱动开发者，你无法直接通过修改硬件或设备属性来“让设备不支持 `iommu=pt`”。因为 `iommu=pt` 改变的是 **Linux 内核 IOMMU 子系统为该设备分配的默认域（Domain）类型**，这是一个纯软件的决策过程，发生在设备被内核枚举之后、驱动绑定之前或绑定之时。
+
+        不过，你完全可以通过**在内核驱动代码中实现特定的回调**，来覆盖这个全局设置，强制内核为你的设备选择 DMA 翻译域（即不绕过 IOMMU）。
+
+        ### 核心机制：`def_domain_type` 回调
+
+        Linux IOMMU 核心层提供了一个回调函数 `def_domain_type`，它允许 IOMMU 驱动或总线驱动为特定设备指定默认域类型。
+
+        在内核源码 `include/linux/iommu.h` 的 `struct iommu_ops` 中，该回调的返回值决定了设备的命运：
+        *   返回 **`IOMMU_DOMAIN_IDENTITY`**：强制使用恒等映射（即 bypass/pt 模式）。
+        *   返回 **`IOMMU_DOMAIN_DMA`**：强制使用 DMA 翻译域（即**不**绕过 IOMMU）。
+        *   返回 **`0`**：表示没有特殊要求，遵循全局设置（如 `iommu=pt`）。
+
+        ### 作为驱动开发者，你该怎么做？
+
+        如果你的设备**必须**使用 IOMMU 翻译（例如，你的设备 DMA 地址位宽有限，必须依赖 IOMMU 的 bounce buffer 或 IOVA 管理），你应该在相关的 IOMMU 驱动或设备驱动初始化路径中，让 `def_domain_type` 针对该设备返回 `IOMMU_DOMAIN_DMA`。
+
+        **代码逻辑示例（概念性）：**
+
+        你需要找到或修改与你的设备所在总线（如 PCI）或 IOMMU 硬件相关的 `iommu_ops` 实现。在回调函数中，通过判断设备的 Vendor ID 或 Device ID 来锁定你的设备：
+
+        ```c
+        static int my_device_def_domain_type(struct device *dev)
+        {
+            // 假设你的设备是 PCI 设备
+            if (dev_is_pci(dev)) {
+                struct pci_dev *pdev = to_pci_dev(dev);
+                // 匹配你的设备 ID
+                if (pdev->vendor == MY_VENDOR_ID && pdev->device == MY_DEVICE_ID) {
+                    // 强制要求使用 DMA 翻译域，无视 iommu=pt
+                    return IOMMU_DOMAIN_DMA;
+                }
+            }
+            // 其他设备遵循全局设置
+            return 0;
+        }
+        ```
+
+        然后，将这个函数挂载到相应的 `iommu_ops` 结构体中（例如，如果你在改 Intel IOMMU 驱动，就挂到 `intel_iommu_ops.def_domain_type` 上；如果你在改 AMD 驱动，就挂到 `amd_iommu_ops` 上）。
+
+        ### 如果你无法修改内核 IOMMU 驱动
+
+        如果你的驱动是作为独立模块加载的，且无法直接挂钩到 `iommu_ops`（这通常是 IOMMU 硬件驱动才有的权限），你可以考虑在**你的设备驱动**中，于 `probe` 阶段通过 IOMMU 核心提供的 API 来尝试强制替换域。
+
+        但这通常非常困难且受限，因为默认域通常在设备被添加到 IOMMU 组时就已经分配好了。更常见的做法是：**利用 `IOMMU_DOMAIN_DMA` 是安全默认值的特性**，向内核社区或你的平台厂商提交补丁，请求在他们的 `def_domain_type` 实现中为你的设备 ID 添加白名单。
+
+        ### 关键点总结
+
+        *   **`iommu=pt` 是全局“建议”，不是强制命令**：它只是设置了内核的 `iommu_def_domain_type` 变量，但 `def_domain_type` 回调的优先级更高。
+        *   **硬件“不支持”是伪命题**：IOMMU 是系统级硬件，设备本身无法拒绝被翻译。控制权完全在内核软件层。
+        *   **你的武器是代码**：作为厂商，最正规的路径是向 Linux 内核提交补丁，在 `def_domain_type` 回调中明确声明你的设备需要 `IOMMU_DOMAIN_DMA`。这既能满足你的需求，也是对社区友好的做法。
+
+* 当打开 iommu=pt 模式后，我看到 dmesg 里有的 dev 是 passthrough 模式，有的仍是 translated 模式，这是如何做到的？
+
+    `iommu=pt` 只是一个**全局默认策略**，而非强制命令。内核在真正为某个设备建立 IOMMU 域时，会先询问该设备所属的 IOMMU 驱动：“这个设备你建议用哪种模式？” 这个询问机制就是 `def_domain_type` 回调。
+
+    你看到有的设备是 passthrough、有的是 translated，正是因为部分设备的驱动（或 IOMMU 驱动本身）通过这个回调**覆盖了全局默认值**。
+
+    ### 决策流程
+
+    内核为设备选择 IOMMU 域类型时，大致遵循以下优先级：
+
+    1.  **查询设备特定回调**：IOMMU 核心层调用 `iommu_ops->def_domain_type(dev)`。如果该回调返回了明确的类型（`IOMMU_DOMAIN_IDENTITY` 或 `IOMMU_DOMAIN_DMA`），就直接采用。
+    2.  **回退到全局默认**：如果回调返回 `0`（表示没有特殊要求），才使用全局设置的默认类型（由 `iommu=pt` 或 `iommu.passthrough=1` 决定的 `IOMMU_DOMAIN_IDENTITY`）。
+
+    因此，一个设备显示为 translated 模式，意味着它（或它所属的 IOMMU 驱动）在 `def_domain_type` 中明确要求了 `IOMMU_DOMAIN_DMA`，从而拒绝了 `iommu=pt` 带来的 passthrough 默认值。
+
+    ### 实际例子
+
+    在 AMD IOMMU 驱动的实现中，可以看到这种覆盖逻辑的存在：
+
+    ```c
+    static int amd_iommu_def_domain_type(struct device *dev)
+    {
+        struct iommu_dev_data *dev_data;
+        dev_data = get_dev_data(dev);
+        if (!dev_data)
+            return 0;
+        if (dev_data->iommu_v2)
+            return IOMMU_DOMAIN_IDENTITY;  // 特定条件强制 passthrough
+        return 0;  // 其他情况遵循全局默认
+    }
+    ```
+
+    类似地，Intel VT-d 驱动也通过 `device_def_domain_type` 来实现设备级别的域类型选择。此外，在一些 ARM 平台的 IOMMU 驱动（如 `ipmmu-vmsa`、`msm_iommu`）中，也会通过 `def_domain_type` 回调返回 `IOMMU_DOMAIN_IDENTITY`，强制特定设备使用恒等映射，而不顾全局设置。
+
+    ### 结论
+
+    你观察到的混合状态是正常且符合设计的。`iommu=pt` 只是改变了“没有特殊要求的设备”的默认行为。那些对 DMA 地址有严格限制、或驱动明确要求使用 IOMMU 翻译的设备，会通过 `def_domain_type` 回调“拒绝”全局的 passthrough 模式，继续使用 translated 模式以保证功能正确或安全隔离。
+
+* sudo -E source env.sh 这个无法执行，怎么办
+
+    `sudo -E source env.sh` 无法执行，根本原因是 **`source` 是 Shell 的内置命令，而不是一个独立的外部可执行程序**。`sudo` 只能运行外部命令，它无法直接“运行”一个 Shell 内置命令。
+
+    `-E` 参数本身是用来保留环境变量的，但它解决不了 `sudo` 找不到 `source` 命令的问题。
+
+    ### 解决方法
+
+    根据你的目的（是想让 `env.sh` 里的环境变量在当前终端生效，还是想在 root 权限下使用这些变量），有以下几种方案：
+
+    **方案一：如果你只是想让环境变量在当前终端生效（不需要 root 权限）**
+    直接去掉 `sudo` 即可。
+    ```bash
+    source env.sh
+    ```
+    或者使用 POSIX 兼容的 `.` 命令：
+    ```bash
+    . env.sh
+    ```
+
+    **方案二：如果你确实需要以 root 权限来加载并使用这些环境变量**
+    因为 `source` 必须在 Shell 内部运行，你需要让 `sudo` 启动一个 **root 权限的 Bash Shell**，然后在这个 Shell 里执行 `source`。
+
+    1.  **启动一个 root 的 Shell**：
+        ```bash
+        sudo -s
+        ```
+        或者
+        ```bash
+        sudo bash
+        ```
+    2.  **在进入 root Shell 后，再执行 source**：
+        ```bash
+        source env.sh
+        ```
+        这样，环境变量就会在当前的 root Shell 会话中生效了。
+
+    **方案三：如果你只是想在单条命令中临时使用 root 权限和特定环境变量**
+    可以显式地让 sudo 调用 bash 来执行命令：
+    ```bash
+    sudo bash -c "source env.sh && your_command"
+    ```
+    请将 `your_command` 替换为你实际需要执行的命令。这种方式会在一个子 Shell 中加载环境变量并执行命令，执行完毕后环境就释放了，不会影响当前终端。
+
+    ### 补充说明
+    如果你的 `env.sh` 里包含了需要被保留的特定变量，且 sudoers 配置允许，你也可以在 `sudo -s` 后手动 export，或者使用 `sudo -E` 配合外部脚本（非 source）来传递环境变量，但对于 `source` 这个特定操作，方案二是最直接有效的。
+
 * 我想用 diff 对比同一个文件的两个相似的段落，比如 file.txt 的 1 ~ 50 行，200 ~ 260 行，怎么办？
 
     可以用 `diff` 的进程替换（process substitution）配合 `sed`/`head`/`tail` 提取行段，让 `diff` 直接比较两个"虚拟文件"：
