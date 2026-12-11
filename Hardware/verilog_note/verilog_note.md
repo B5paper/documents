@@ -2,6 +2,136 @@
 
 ## cache
 
+* 这两种写法有什么区别，综合出来的结果一样吗
+
+    ```verilog
+    // 写法一
+	wire g, p;
+    assign g = a & b;
+    assign p = a ^ b;
+    assign s = p ^ c_in;
+    assign c_out = g | (p & c_in);
+    
+
+    // 写法二
+    reg g, p;
+    always @(a, b, c_in) begin
+        g = a & b;
+        p = a ^ b;
+        s = p ^ c_in;
+        c_out = g | (p & c_in);
+    end
+    ```
+
+    这两种写法在**综合成实际硬件电路后，结果通常是一样的**。它们描述的是同一个全加器逻辑，最终都会映射为相同的组合逻辑门电路。
+
+    不过，它们在**代码语义、仿真行为以及编码规范性**上存在区别。
+
+    **主要区别**
+
+    1.  **数据类型与赋值方式不同**
+
+        *   **写法一**：使用 `assign` 连续赋值语句。被赋值的信号必须声明为 `wire` 类型。`assign` 语句在模块中并发执行，任何右侧操作数变化都会立即重新计算并更新左侧线网。
+
+        *   **写法二**：使用 `always` 过程块。被赋值的信号必须声明为 `reg` 类型（尽管综合后不一定是寄存器）。块内的语句按顺序执行，`=` 是阻塞赋值，意味着下一条语句会使用上一条语句更新后的值。
+
+    2.  **敏感列表的潜在风险**
+
+        *   **写法一**：没有敏感列表的概念，逻辑关系是持续的，因此不存在遗漏信号的风险。
+
+        *   **写法二**：使用了 `always @(a, b, c_in)`。虽然在这个简单的全加器例子中，列表包含了所有输入，是正确的。但如果在更复杂的组合逻辑中遗漏了某个输入信号（例如内部产生的中间变量），仿真结果会出错，尽管综合工具可能仍会综合出正确电路，导致**仿真与硬件行为不一致**的风险。现代编码规范更推荐使用 `always @(*)` 或 `always_comb` 来避免这种错误。
+
+    3.  **编码风格与推荐用法**
+
+        *   **写法一**：属于数据流建模，代码简洁，是描述简单组合逻辑（如这些布尔方程）最直接、最不易出错的方式。
+
+        *   **写法二**：属于行为级建模。虽然用 `always` 块写组合逻辑完全可以，但通常建议仅在需要描述较复杂的条件分支（如 `if-else`、`case`）时使用。对于纯粹的布尔等式，使用 `assign` 更符合惯例。
+
+    **仿真上的细微差别**
+
+    在仿真器中，`assign` 和 `always` 块触发更新的时刻可能有极细微的调度差异，但在功能正确的代码下，最终稳定后的逻辑值是一致的。真正导致仿真结果不同的是**写法二中的敏感列表是否完整**，以及**是否误用了非阻塞赋值（`<=`）**。在组合逻辑的 `always` 块中如果误用 `<=`，会因读取旧值而导致错误的仿真结果（尽管某些情况下综合工具仍可能综合出正确电路，但这属于不良代码）。
+
+    ---
+
+    **总结**：为了代码的健壮性和可读性，对于你给出的这个全加器逻辑，**推荐使用写法一（`assign`）**。如果一定要用 `always` 块，请确保使用 `always @(*)` 和阻塞赋值 `=`。
+
+    注：
+
+    1. 自己手动用 yosys 试了下，综合出来的网表确实一模一样
+
+    2. 尝试把 always 里的一些敏感信号删去，yosys 综合出来的仍是一模一样。下面是 ai 的分析：
+
+        用本机 Yosys 0.71+230，显式把 carry_lookahead_adder_1_bit 设为综合顶层，分别启用 第 23、24 行 (top.v:23)。去掉源码位置属性后，两个网表逐字一致：都是 3 个 NAND、2 个 XOR，没有锁存器。
+
+        原因是敏感列表在 RTL 仿真和这里的综合中作用不同。 Yosys 前端把这两个 always 都当作纯组合逻辑处理。虽然第 23 行的 @(a, b) 漏了 c_in，但 c_in 仍然参与 s 和 c_out 的计算，所以综合出的门电路仍然接了 c_in。两次综合日志都打印了 Assuming pure combinatorial block。 (github.com (https://github.com/YosysHQ/yosys/blob/main/frontends/ast/genrtlil.cc?utm_source=openai))
+
+        用 Icarus Verilog 跑 RTL 仿真，固定 a=0, b=1，只把 c_in 从 0 改成 1：
+
+        | 写法 | {c_out, s} |
+        |---|---|
+        | always @(a, b) | 01 → 01，块没被触发 |
+        | always @(a, b, c_in) | 01 → 10，正常更新 |
+
+        所以网表相同，不代表 RTL 仿真等价。这里建议用 always @*，让敏感列表自动包含 c_in。实验没有改动项目文件。
+
+    3. Yosys 没有“完全遵循 Verilog 仿真语义，否则报错”的全局开关。 但针对你碰到的敏感列表问题，可以让它在生成网表前直接失败：
+
+        yosys \
+          -W 'Assuming pure combinatorial block' \
+          -e 'Assuming pure combinatorial block' \
+          -p 'read_verilog top.v; synth -top carry_lookahead_adder_1_bit; write_verilog synth.v'
+
+        我用你本机的 Yosys 0.71+230 验证了：读到 第 23 行 (top.v:23) 时就报错，退出码为 1，不会执行 write_verilog。单独用 -e 不行，因为原消息是 Note；-W 先把它升级为警告，-e 再把警告升级为错误。
+
+        这个规则会同时拒绝第 23 和第 24 行。 Yosys 对完整和不完整的显式组合敏感列表都发同一条提示。这样可以在构建里强制组合块写成 always @*；但你这个“只有 c_in 变化时保持输出”的需求不能靠改成 @* 实现，仍然需要显式写出存储和更新条件。
+
+        这条规则只拦截一种已知风险，不是等价性检查。要验证你关心的行为，可以把上一轮的“只改变 c_in，断言输出保持”测试同时跑在 RTL 和综合网表上，用事件驱动仿真器（例如 Icarus Verilog），任何一边失败就让构建失败。
+
+* verilator 报错如上，分析下原因
+
+    ```
+    %Error-PROCASSWIRE: top.v:26:9: Procedural assignment to wire, perhaps intended var (IEEE 1800-2017 6.5): 'c_out'
+                                  : ... In instance carry_lookahead_adder_1_bit
+       26 |         c_out = g | (p & c_in);
+          |         ^~~~~
+    %
+    ```
+
+    这个报错的原因很明确：**你在 `always` 块（过程块）里给一个被声明为 `wire` 类型的信号 `c_out` 赋值了**。在 Verilog/SystemVerilog 的语义里，`wire`（线网）必须由连续赋值（`assign`）或模块端口驱动，不能作为 `always`/`initial` 块里的赋值目标；过程赋值的左值必须是变量类型（`reg` 或 SystemVerilog 的 `logic`/`var`）。
+
+    ### 为什么 Verilator 要报这个错
+
+    Verilator 做的是严格的语义检查。你的代码 `c_out = g | (p & c_in);` 出现在一个 `always` 块（或 `always_comb`）内部，这属于**过程赋值**。但 `c_out` 被声明成了 `wire`，于是 Verilator 抛出 `PROCASSWIRE` 错误。
+
+    有些综合工具（比如某些 FPGA 工具链）对 `wire` 和 `reg` 的区别管得比较松，会自动把被过程赋值的 `wire` 当成寄存器处理，所以代码能烧进板子跑。但仿真器（尤其是 Verilator）会严格按照 IEEE 标准拒绝这种写法。这是**代码本身不符合标准**，不是工具太苛刻。
+
+    ### 怎么改
+
+    根据你 `c_out` 的驱动方式，二选一：
+
+    **方案一：保留过程块，把 `c_out` 改成变量类型**
+
+    如果 `c_out` 确实是在 `always_comb` 或 `always @*` 里组合逻辑算出来的，就把声明改成：
+
+    ```verilog
+    // 原来： output wire c_out;  或  wire c_out;
+    output logic c_out;   // SystemVerilog 写法
+    // 或者（纯 Verilog-2001）
+    output reg c_out;
+    ```
+
+    **方案二：去掉过程块，改成连续赋值**
+
+    如果这个逻辑本来就是纯组合的，也可以保留 `wire` 声明，把 `always` 块里的赋值改成 `assign`：
+
+    ```verilog
+    assign c_out = g | (p & c_in);
+    ```
+
+    这样 `wire` 由连续赋值驱动，完全合法。
+
+    **不要**简单地把所有 `wire` 批量替换成 `reg` 就完事——只改真正需要过程赋值的那个信号，否则可能引入多驱动或端口类型冲突。
+
 * localparam integer CNT_WIDTH   = $clog2(HALF_PERIOD);
 cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
@@ -9,37 +139,37 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
     拆开看：
 
-    ## 1. `localparam integer CNT_WIDTH = $clog2(HALF_PERIOD);`
+    1. `localparam integer CNT_WIDTH = $clog2(HALF_PERIOD);`
 
-    - `HALF_PERIOD` 是某个已定义的参数（比如半周期计数值）。
-    - `$clog2()` 是系统函数，返回 **以 2 为底的对数向上取整**，即"表示 0 ~ HALF_PERIOD-1 这些数所需的最少二进制位数"。
-      - 例：`HALF_PERIOD = 100` → `$clog2(100) = 7`（因为 2^6=64 < 100 ≤ 2^7=128）。
-      - 例：`HALF_PERIOD = 8` → `$clog2(8) = 3`（0~7 需要 3 位）。
-    - `CNT_WIDTH` 就是计数器 `cnt` 应有的位宽，随 `HALF_PERIOD` 自动变化，不用手改。
+        - `HALF_PERIOD` 是某个已定义的参数（比如半周期计数值）。
+        - `$clog2()` 是系统函数，返回 **以 2 为底的对数向上取整**，即"表示 0 ~ HALF_PERIOD-1 这些数所需的最少二进制位数"。
+          - 例：`HALF_PERIOD = 100` → `$clog2(100) = 7`（因为 2^6=64 < 100 ≤ 2^7=128）。
+          - 例：`HALF_PERIOD = 8` → `$clog2(8) = 3`（0~7 需要 3 位）。
+        - `CNT_WIDTH` 就是计数器 `cnt` 应有的位宽，随 `HALF_PERIOD` 自动变化，不用手改。
 
-    ## 2. `cnt <= {CNT_WIDTH{1'b0}};`
+    2. `cnt <= {CNT_WIDTH{1'b0}};`
 
-    这是 **复制/拼接（replication）语法**：`{N{expr}}` 表示把 `expr` 重复 N 次拼接成一个 N 位宽的向量。
+        这是 **复制/拼接（replication）语法**：`{N{expr}}` 表示把 `expr` 重复 N 次拼接成一个 N 位宽的向量。
 
-    - `{CNT_WIDTH{1'b0}}` = 把 `1'b0` 重复 `CNT_WIDTH` 次，得到一个 `CNT_WIDTH` 位全 0 的常量。
-      - 若 `CNT_WIDTH = 7`，则等价于 `7'b0000000`。
-    - `cnt <= ...` 是**非阻塞赋值**，说明这段代码在时序逻辑（`always @(posedge clk)`）里，用于把计数器清零。
+        - `{CNT_WIDTH{1'b0}}` = 把 `1'b0` 重复 `CNT_WIDTH` 次，得到一个 `CNT_WIDTH` 位全 0 的常量。
+          - 若 `CNT_WIDTH = 7`，则等价于 `7'b0000000`。
+        - `cnt <= ...` 是**非阻塞赋值**，说明这段代码在时序逻辑（`always @(posedge clk)`）里，用于把计数器清零。
 
-    所以整句等价于：
+        所以整句等价于：
 
-    ```verilog
-    cnt <= 0;                     // 效果一样
-    // 或
-    cnt <= 'b0;                   // 效果一样
-    ```
+        ```verilog
+        cnt <= 0;                     // 效果一样
+        // 或
+        cnt <= 'b0;                   // 效果一样
+        ```
 
-    ## 为什么这么写而不是直接 `cnt <= 0;`？
+    **为什么这么写而不是直接 `cnt <= 0;`？**
 
     1. **位宽明确、无隐式扩展**：直接写 `0` 是 32 位整数，赋给窄位宽 `cnt` 时靠隐式截断，某些 lint 工具会告警；写成 `{CNT_WIDTH{1'b0}}` 位宽精确匹配，干净。
     2. **参数化友好**：`CNT_WIDTH` 由 `$clog2(HALF_PERIOD)` 推出，改 `HALF_PERIOD` 时清零常量自动跟着变，无需手工改位宽。
     3. **可读性/风格**：显式表达"这是一个 CNT_WIDTH 位的零"，在参数化设计里是常见写法。
 
-    ## 小结
+    **小结**
 
     | 写法 | 含义 |
     |---|---|
@@ -53,11 +183,11 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
         可以综合。你给出的这行代码 `cnt <= {CNT_WIDTH{1'b0}};` 是标准的、可综合的 Verilog 写法。
 
-        ### 为什么可以综合
+        **为什么可以综合**
 
         关键在于复制操作符 `{N{...}}` 里的 **重复次数 `N` 必须是常数**。在你的代码里，`CNT_WIDTH` 是由 `localparam` 定义的，而 `localparam` 的值（`$clog2(HALF_PERIOD)` 的结果）在综合时是确定的常数。综合工具需要在编译阶段就能计算出表达式的结果位宽，常数重复次数完全满足这个要求。
 
-        ### 需要留意的细节
+        **需要留意的细节**
 
         虽然这行代码本身没问题，但它能成立的前提是 `CNT_WIDTH` 确实是一个常数。只要 `HALF_PERIOD` 是参数或常量，`$clog2` 在主流综合工具（如 Vivado、Quartus）中通常也能被正确处理为常数。如果综合工具报错，问题往往出在 `$clog2` 的参数不是常数，而不是复制操作符本身。
 
@@ -5441,8 +5571,7 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
     * +verilator+error+limit+value
 
-        Set number of non-fatal errors (e.g. assertion failures) before exiting simulation runtime. Also a␛ects
-number of $stop calls needed before exit. Defaults to 1.
+        Set number of non-fatal errors (e.g. assertion failures) before exiting simulation runtime. Also a␛ects number of $stop calls needed before exit. Defaults to 1.
 
     等等。
 
