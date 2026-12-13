@@ -7604,9 +7604,11 @@
     2.  **手动重新触发剪贴板功能**
 
         有时更改环境变量后，Vim 的剪贴板选项可能需要被“提醒”一下。你可以尝试切换一下 `clipboard` 设置：
+
         ```vim
         :set clipboard=unnamedplus
         ```
+
         如果本身已经设置，可以先用 `:set clipboard=` 清空，再重新设置 `:set clipboard=unnamedplus`。
 
     3.  **自动化方案（通过在 `screen` 外部操作）**

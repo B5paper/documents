@@ -4,6 +4,22 @@
 
 ## cache
 
+* xlaunch / vcxsrv 在 cygwin 下的使用条件
+
+    1. cygwin 打开后，必须先设置`export DISPLAY=localhost:0.0`，再进行 ssh 连接远程机器，才能使用
+
+        注意，DISPLAY 只能设置成`localhost:`，不能设置成`abchhh`等用户名（这个用户名在 xlaunch 的小图标处会自动提示出来，但是这个不能用）
+
+        ssh 连接上后，远程的 DISPLAY 可能是`localhost:10.0`，与本地不一致是正常现象。
+
+        只有本地先设置了 DISPLAY，在 ssh 连接后，远程才会自动分配一个 display 号，可能是`localhost:10.0`，也可能是`localhost:11.0`。此时再打开 screen，这个 display 号会被自动传入到 screen 中。
+
+        有时 screen 执行 detach 后，又重新登陆了一次 ssh，此时可能会造成 screen 内外的 display 不一致，从而无法 work。我们可以手动在 screen 内部设置成和外部一致即可。此时需要重新打开 vim。 (或许可以在 screen 外执行 reset，这样似乎可以复用之前用过的 display 变量)
+
+        如果不要重新打开 vim，那么需要在 vim 内部设置正确的 display 变量，和 screen / vim 外部保持一致，然后执行`:xrestore`即可。
+
+    2. ssh 连接远程主机时，如果使用了跳板机，那么跳板机的 ssh config 可以不设置 forwardx11。
+
 * cygwin 如何拿到 windows 剪贴板里的图片
 
     在 Cygwin 环境下，它自带的 `/dev/clipboard`、`getclip` 等工具**只支持文本，无法直接获取 Windows 剪贴板里的图片数据**。

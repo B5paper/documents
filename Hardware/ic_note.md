@@ -2,6 +2,88 @@
 
 ## cache
 
+* 详细讲讲  Tabby CAD Suite
+
+    Tabby CAD Suite 是 YosysHQ 公司推出的**商业版数字逻辑设计工具套件**。它本质上是开源工具集 **OSS CAD Suite** 的商业增强版，核心区别在于集成了专有的 **Verific 前端**，从而提供工业级的 SystemVerilog、VHDL 以及 SVA（SystemVerilog 断言）支持。
+
+    ### 核心定位与组成
+
+    你可以把 Tabby CAD Suite 理解为“开源核心 + 商业增强”的组合：
+
+    *   **基础底座（OSS CAD Suite）**：包含 Yosys（RTL 综合）、ABC、sby（形式验证）、nextpnr（布局布线）、Verilator、GTKWave 等一系列成熟的开源 EDA 工具。它是 Tabby 的组件之一，完全开源，主要面向社区和开源项目。
+    *   **商业增强（Tabby 特有）**：在开源底座之上，额外增加了 Verific 前端，用于处理复杂的工业标准 HDL 代码。同时，Tabby 提供商业支持、培训以及定制化构建服务，并且发布经过测试的稳定版本，而非单纯的每日构建版。
+
+    ### 关键特性对比
+
+    为了更直观地展示差异，以下是 Tabby CAD Suite 与开源版 OSS CAD Suite 的主要区别：
+
+    | 特性维度 | Tabby CAD Suite (商业版) | OSS CAD Suite (开源版) |
+    | :--- | :--- | :--- |
+    | **代码性质** | 包含专有代码 (Verific) | 纯开源软件 |
+    | **语言支持** | 工业级 SystemVerilog (2005/2009/2012)、VHDL (87/93/2000/2008)、**全面的 SVA 形式支持** | 主要支持 Verilog 2005，SystemVerilog/VHDL 支持有限或依赖插件 |
+    | **获取与支持** | 需购买许可证，提供商业支持、培训 | 免费下载，通过社区 Slack 或 GitHub Issues 获取支持 |
+    | **版本稳定性** | 经过测试的稳定发布版 | 通常为每日/定期构建版，更新快但稳定性相对弱 |
+
+    *数据来源：*
+
+    ### 近期技术演进（2026年）
+
+    根据 YosysHQ 官方博客，Tabby CAD Suite 在 2026 年持续进行技术栈现代化：
+
+    *   **构建系统与编译器**：从 2026 年 7 月版本起，构建系统要求 **CMake 3.28+**，C++ 标准提升至 **C++20**。官方推荐使用较新的编译器（如 GCC-15 或 Clang-21）以获得稳定性。
+    *   **SystemVerilog 支持**：2026 年 7 月版本引入了基于 **slang** 库的 `sv-elab`，旨在提供完全开源的 SystemVerilog 支持（但当时尚未包含 SVA 支持），作为商业 Verific 前端之外的补充或过渡方案。
+
+    ### 如何获取与使用
+
+    由于是商业软件，你无法直接公开下载。通常流程是联系 YosysHQ 获取**免费的评估许可证**和下载链接。安装后，需要设置环境变量 `YOSYSHQ_LICENSE` 指向你的许可证文件才能正常使用。
+
+    如果你正在评估是否选用它，建议重点关注你的设计是否大量使用了 **SystemVerilog 高级特性**或 **VHDL**，以及是否需要进行复杂的**形式验证（SVA）**。如果只是简单的 Verilog FPGA 开发，开源的 OSS CAD Suite 可能就足够了。
+
+* 详细讲讲什么是 yosys 的 RTLIL format
+
+    RTLIL（Register-Transfer-Level Intermediate Language，寄存器传输级中间语言）是 Yosys 的**核心内部数据格式**。Yosys 中所有的前端（读入 Verilog/VHDL）、优化“Pass”（如 `opt`、`techmap`）以及后端（写出网表）都是围绕 RTLIL 来运作的。你可以把它理解为 Yosys 世界里的“通用语言”，无论你输入什么硬件描述语言，最终都会被翻译成 RTLIL 进行处理。
+
+    ### 为什么需要 RTLIL？
+
+    Yosys 采用统一的中间格式主要是为了架构上的灵活与高效：
+    *   **Pass 可随意组合**：由于所有 Pass 都读写同一种格式，你可以像搭积木一样按不同顺序调用它们，或者插入、删除某个 Pass，而不需要担心格式转换问题。
+    *   **避免重复转换**：Pass 之间直接传递同一份数据结构，并在原地修改，省去了反复序列化/反序列化的开销。
+    *   **降低开发门槛**：所有 Pass 接口一致，阅读源码或编写新 Pass 时更容易理解。
+
+    ### RTLIL 的数据结构层级
+
+    RTLIL 在内存中是一套 C++ 类，在文本层面则有对应的 ILANG（Intermediate Language）表示。它的层级结构如下：
+
+    **1. RTLIL::Design（设计根对象）**
+    这是整个设计的容器。Yosys 运行时始终维护一个“当前设计”对象，其中包含了零个或多个模块，以及当前被选中的对象列表（供 Pass 操作）。
+
+    **2. RTLIL::Module（模块）**
+    对应 Verilog 中的 `module` 或 VHDL 中的 `entity`。一个 Module 内部包含三类核心对象：
+    *   **Wire（连线）**：表示信号线。Yosys 用**单个 Wire 对象表示多比特总线**（宽度 > 1），而不是拆成一堆单比特线，这有利于粗粒度综合。
+    *   **Cell（单元）**：表示网表中的实例，如逻辑门、寄存器、加法器等。Cell 通过 `RTLIL::SigSpec` 与 Wire 或常量相连。
+    *   **Process（进程）**：表示 HDL 中的 `always` 块或 `process` 块。它包含控制逻辑（`CaseRule`、`SwitchRule`）和同步规则（`SyncRule`，如时钟边沿）。在综合后期，Process 会被 Pass（如 `proc`）转换为 Cell 和 Wire 组成的纯网表。
+    *   **Memory（存储器）**：表示可寻址的存储阵列。
+
+    **3. 信号与常量**
+    *   **RTLIL::SigSpec**：用于描述连接到 Cell 端口或 Wire 之间的“信号”。它可以是一个常量、一根线的全部或部分比特，或者是它们的拼接。
+    *   **RTLIL::Const**：表示任意位宽的常量。Yosys 不在网表中使用专门的 VCC/GND 单元，常量直接内嵌在 RTLIL 表示中。
+
+    ### 标识符规则
+
+    RTLIL 对名称有严格规定，所有标识符必须以反斜杠 `\` 或美元符号 `$` 开头：
+    *   **`\` 开头**：**公开可见**的标识符，通常来自你的 HDL 源码（如 `\my_signal`）。
+    *   **`$` 开头**：**自动生成**的标识符，由 Yosys 在综合过程中内部创建（如 `$0\q[0:0]`、`$auto$...`）。后端输出时会处理这些名字，避免冲突。
+
+    ### 文本表示（ILANG）
+
+    RTLIL 虽然是内存结构，但有一个等价的文本格式，通常称为 **ILANG**。你可以通过 Yosys 命令 `write_rtlil` 或 `dump` 来查看它，也可以通过 `read_rtlil` 重新读入。这对于调试 Pass 行为或检查综合中间结果非常有用。
+
+    ### 关键设计特点：高低兼顾
+
+    RTLIL 的一个显著特点是**既支持高层行为描述，也支持底层门级网表**。在前端刚生成 RTLIL 时，里面可能包含 `Process`（描述 `if/else`、`case`）和 `Memory`；随着综合流程推进（如执行 `proc`、`memory`、`techmap`），这些高层结构会逐步被替换为标准的 `Cell` 和 `Wire`，最终变成纯网表。这种设计让 Yosys 既能做 RTL 级优化，也能做门级映射。
+
+    总的来说，RTLIL 就是 Yosys 的“中枢神经”，理解它的结构有助于你读懂综合报告、编写自定义 Pass，或者排查综合结果与预期不符的问题。
+
 * 详细讲讲什么是硬件中的 harden 模块
 
     In hardware, "harden" is not a standardized, single module name. It has two main meanings: one is a **security-hardened module** (such as HSM or anti-tampering chip), and the other is a **hardened design module** in chip design (a reusable fixed layout macro).
