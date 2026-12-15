@@ -4,6 +4,35 @@
 
 ## cache
 
+* echo $XDG_SESSION_TYPE 显示的是 tty，那么如何查看它是 wayland 还是 x11?
+
+    `XDG_SESSION_TYPE` 显示为 `tty`，通常意味着你当前所在的终端**没有运行在任何图形桌面环境中**（比如你可能是通过 SSH 连接，或者切换到了纯文本终端）。在这种情况下，直接查询这个变量无法得知图形界面的显示服务器类型。
+
+    要查看系统实际使用的显示服务器，可以尝试以下几种方法：
+
+    ### 💡 查看环境变量（更直接的判断）
+
+    如果当前环境确实有图形界面在运行（例如你是在图形界面中打开的终端模拟器，但变量未正确设置），可以检查以下变量：
+
+    *   **检查 `WAYLAND_DISPLAY`**：如果这个变量有值（例如 `wayland-0`），则说明当前是 **Wayland** 会话。
+    *   **检查 `DISPLAY`**：如果 `WAYLAND_DISPLAY` 为空，但 `DISPLAY` 有值（例如 `:0`），则通常意味着是 **X11** 会话。
+
+    **注意**：在 Wayland 环境下，为了兼容旧的 X11 程序，通常也会设置 `DISPLAY` 变量（通过 XWayland）。因此，**优先检查 `WAYLAND_DISPLAY`** 更为准确。
+
+    ### 🔍 使用 `loginctl` 命令
+
+    这是一个更系统级的查询方式，可以查看当前登录会话的详细信息。在终端中执行：
+
+    ```bash
+    loginctl show-session $(loginctl | grep $(whoami) | awk '{print $1}') -p Type
+    ```
+
+    查看输出结果，`Type=` 后面跟的值就是当前会话类型（如 `wayland` 或 `x11`）。
+
+    ### 🖥️ 查看图形界面设置
+
+    如果你能进入图形桌面，通常可以在系统设置里找到相关信息。例如在 GNOME 或 KDE 的设置中，找到“关于”或“系统信息”部分，查看“窗口系统”或“图形平台”一栏，会明确标注是 Wayland 还是 X11。
+
 * GNOME 字符映射表 (gucharmap)
 
     `sudo apt install gucharmap`

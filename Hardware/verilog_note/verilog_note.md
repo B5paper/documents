@@ -4,6 +4,197 @@
 
 ## cache
 
+* 并不是所有寄存器都是移位寄存器，所以给多位寄存器赋值都可以在一拍内完成，因为是并行赋值
+
+    在 Verilog 中，给一个 `reg` 变量赋值**是否可以一拍完成**，取决于几个因素，不能一概而论。下面分情况说明：
+
+    ## 1. 组合逻辑赋值（阻塞赋值 `=`）
+
+    ```verilog
+    always @(*) begin
+        r = a & b;   // 立即生效，没有"拍"的概念
+    end
+    ```
+
+    这种是**组合逻辑**，赋值是立即生效的，不存在"几拍"的问题。但综合后可能形成组合路径延迟。
+
+    ## 2. 时序逻辑赋值（非阻塞赋值 `<=`）
+
+    ```verilog
+    always @(posedge clk) begin
+        r <= a & b;
+    end
+    ```
+
+    这是最常见的"一拍完成"场景：
+    - 在时钟上升沿采样 `a & b` 的值
+    - 在**下一个时钟沿到来时** `r` 更新为新值
+    - 从时序上看，`r` 在**一个时钟周期后**反映输入的变化
+
+    所以严格说：**采样发生在第 N 拍，`r` 的更新值在第 N+1 拍可见**，这就是通常说的"一拍完成"（一个寄存器延迟）。
+
+* 在写 testbench 时，verilog 或 verilator 如何生成随机测试信号？
+
+    在 Verilog 或 Verilator 中生成随机测试信号，核心是使用系统函数 `$random` 或 `$urandom` 系列。对于 Verilator，它主要支持 SystemVerilog 的 `$urandom` 以及受约束的随机化（`randomize()`），但需要注意其与商业仿真器在支持完整度上的差异。
+
+    ### 🎲 纯 Verilog 环境：使用 `$random` / `$urandom`
+
+    如果你的 testbench 是纯 Verilog（或兼容 Verilog 的 SystemVerilog），通常使用内置函数直接赋值。
+
+    **1. 基本随机数生成**
+    *   **`$random`**：返回 **32 位有符号** 整数。可以用取模运算限制范围，但需注意符号问题。例如生成 10 到 110 之间的数：`q = {$random} % (110-10+1) + 10;`。
+    *   **`$urandom`**：返回 **32 位无符号** 整数，行为更符合通常的“随机值”预期 。
+    *   **`$urandom_range(max, min)`**：直接在指定范围（含边界）内生成无符号数，最方便。例如 `$urandom_range(0, 255)` 生成 8 位随机值 。
+
+    **2. 生成宽位随机向量（超过 32 位）**
+    纯 Verilog 没有一键生成宽向量的语法，需要分块拼接。例如生成 1023 位向量：
+    *   循环 31 次，每次用 `$urandom` 填充 32 位。
+    *   处理剩余的 31 位，可用 `$urandom & 31'h7FFFFFFF` 截取低位 。
+
+    **3. 控制随机种子以复现问题**
+    调试时为了复现同一个 Bug，需要固定种子：
+    *   使用 `$srandom(seed)` 设定种子。相同的种子会产生完全相同的随机序列 。
+    *   建议在开始时用 `$urandom` 生成一个种子并打印出来，再传给 `$srandom`，这样既能随机化又能事后复现 。
+
+    ### 🚀 Verilator 环境：支持度与用法
+
+    Verilator 虽然主要编译 Verilog/SystemVerilog，但对随机化的支持有其特点。
+
+    **1. 基本支持**
+    `$random` 和 `$urandom` 在 Verilator 中可用。Verilator 的运行时参数 `+verilator+seed+<value>` 可以设定 `$random` 的种子，默认种子为 1 。
+
+    **2. 受约束随机化（SystemVerilog `randomize()`）**
+    Verilator 通过集成外部 SMT 求解器（如 Z3）来支持 `randomize()` 和 `constraint`，但其实现与商业仿真器有差异：
+    *   **算法改进**：Verilator 改进了采样算法（如 UniGen2），旨在让求解器返回的结果分布更均匀，避免总是返回同一个解 。
+    *   **支持范围**：早期 Verilator 仅支持基本类型。虽然相关项目正在扩展对数组、结构体等聚合类型的支持，但如果你使用了复杂的 UVM 或类结构，仍需确认当前 Verilator 版本是否完全支持 。
+    *   **运行时控制**：可以通过 `+verilator+rand+sampler+<name>` 选择采样器实现（默认或 solver），并通过 `+verilator+solver+file+<filename>` 记录求解器交互，便于调试 。
+
+    **3. 备选方案：文件驱动**
+    如果随机逻辑过于复杂，或者 Verilator 支持不完整，一种常见做法是用外部脚本（如 Python）预生成随机激励并写入文件，然后在 Verilator testbench 中读取文件并施加到 DUT 。
+
+    ### 💡 实用技巧
+
+    *   **生成特定约束的向量**：如果要求随机向量中 1 的个数严格等于 50%，单纯用 `$urandom` 然后过滤效率很低。可以用“随机洗牌”或“循环移位”的方法，先构造一个固定 1 个数的模板，再随机改变位置 。
+    *   **避免多进程干扰**：在多个 `initial` 块中同时调用 `$random` 可能会相互影响随机序列。推荐使用 `$urandom`，或者为不同进程设置独立的种子 。
+
+    如果你能告诉我你具体使用的是纯 Verilog 还是 SystemVerilog，以及是否在用 Verilator，我可以给出更贴合场景的代码片段。
+
+* verilog 中，我想实现类似 c[4:1] = g | (p & c[3:0]); 这样的操作，怎么办？
+
+    在 Verilog 中，你不能直接用 `c[4:1] = g | (p & c[3:0])` 这种"部分位赋值 + 位宽不匹配"的写法。原因有两个：
+
+    1. **左侧是 4 位切片 `c[4:1]`，右侧 `p & c[3:0]` 是 4 位，但 `g` 的位宽需要匹配**（`g` 也要是 4 位才行）。
+    2. **`c[3:0]` 和 `c[4:1]` 有重叠位**（`c[3]`、`c[2]`、`c[1]`），这不是简单的整体赋值，而是**逐位**对应关系。
+
+    ## 正确理解这个表达式
+
+    这其实是**逐位**运算：
+    ```
+    c[1] = g[0] | (p[0] & c[0])
+    c[2] = g[1] | (p[1] & c[1])
+    c[3] = g[2] | (p[2] & c[2])
+    c[4] = g[3] | (p[3] & c[3])
+    ```
+
+    即 `c[i+1] = g[i] | (p[i] & c[i])`，这是典型的**超前进位（carry lookahead）**递推。
+
+    ## 实现方式
+
+    ### 方式 1：直接逐位写（最清晰）
+    ```verilog
+    assign c[1] = g[0] | (p[0] & c[0]);
+    assign c[2] = g[1] | (p[1] & c[1]);
+    assign c[3] = g[2] | (p[2] & c[2]);
+    assign c[4] = g[3] | (p[3] & c[3]);
+    ```
+
+    ### 方式 2：用 generate 循环
+    ```verilog
+    genvar i;
+    generate
+        for (i = 0; i < 4; i = i + 1) begin : gen_carry
+            assign c[i+1] = g[i] | (p[i] & c[i]);
+        end
+    endgenerate
+    ```
+
+    ### 方式 3：在 always 块里逐位赋值
+    ```verilog
+    integer i;
+    always @(*) begin
+        // c[0] 由外部给定
+        for (i = 0; i < 4; i = i + 1)
+            c[i+1] = g[i] | (p[i] & c[i]);
+    end
+    ```
+    ⚠️ 注意：`always` 块里用 for 循环做**组合逻辑**是可以的，但要保证 `c` 的每一位都被赋值（避免 latch）。
+
+    ### 方式 4：如果只是想要"向量化"写法（不推荐用于有重叠的情况）
+    如果你的本意其实是**无重叠**的整段赋值（比如 `c[4:1]` 和 `c[3:0]` 不重叠时），可以这样写：
+
+    ```verilog
+    // 假设是 c[7:4] = g | (p & c[3:0])，位宽都是4，无重叠
+    assign c[7:4] = g | (p & c[3:0]);
+    ```
+
+    但你的场景 `c[4:1]` 与 `c[3:0]` **有重叠**，所以必须**逐位处理**（方式 1/2/3）。
+
+    ## 关键点总结
+
+    | 问题 | 说明 |
+    |------|------|
+    | 位宽不匹配 | 左边 4 位，`g` 也要是 4 位，`p` 也要是 4 位 |
+    | 切片重叠 | `c[3:0]` 与 `c[4:1]` 共享 bit1~3，不能一次性整段赋值 |
+    | 正确做法 | 用 generate 或逐位 assign，写成 `c[i+1] = g[i] | (p[i] & c[i])` |
+
+    推荐用**方式 2（generate）**，代码简洁且可参数化：
+
+    ```verilog
+    parameter N = 4;
+    wire [N:0] c;
+    wire [N-1:0] g, p;
+
+    genvar i;
+    generate
+        for (i = 0; i < N; i = i + 1) begin : gen_carry
+            assign c[i+1] = g[i] | (p[i] & c[i]);
+        end
+    endgenerate
+    ```
+
+    * numpy 里的向量赋值，可以这么写吗？
+
+        不能直接照搬 Verilog 那种“左侧切片与右侧向量逐位重叠对应”的写法。NumPy 的赋值规则基于**形状匹配与广播**，而不是位索引的隐式偏移。
+
+        ### 为什么不能直接写
+
+        在 Verilog 里，`c[4:1] = g | (p & c[3:0])` 能成立，是因为它隐含了逐位递推：`c[1]` 用到 `c[0]`，`c[2]` 用到 `c[1]`……左边和右边的索引存在重叠和偏移。
+
+        NumPy 没有这种“边算边覆盖”的赋值语义。如果你写类似 `c[1:5] = g | (p & c[0:4])`，等号右边会先被**完整计算**成一个新数组，然后再一次性赋给左边切片。由于 `c[0:4]` 在赋值发生前就已经固定，它不会像硬件逻辑那样随着左边逐位更新而递推。
+
+        ### 正确做法：先算后赋，或显式循环
+
+        如果你只是想完成一次性的向量化计算（不要求 `c` 在计算过程中逐位更新），可以先把右边整体算出来再赋给左边，前提是**左边切片和右边结果的形状兼容**：
+
+        ```python
+        import numpy as np
+
+        # 假设 c 是长度为 5 的数组，g 和 p 长度为 4
+        c[1:5] = g | (p & c[0:4])
+        ```
+
+        这里 `c[0:4]` 在赋值前是旧值，等号右边算完后整体覆盖 `c[1:5]`。如果你要的正是 Verilog 那种**链式递推**（每一位依赖前一位更新后的结果），NumPy 无法用一行切片赋值表达，必须显式循环或使用 `np.cumsum` 之类的累积函数来建模递推逻辑。
+
+        ### 关键区别
+
+        | | Verilog `c[4:1] = g \| (p & c[3:0])` | NumPy `c[1:5] = g \| (p & c[0:4])` |
+        |---|---|---|
+        | 计算方式 | 硬件并发/递推，右边随左边更新 | 右边先整体算完，再一次性赋值 |
+        | 是否依赖赋值后的新值 | 是（`c[1]` 更新后才算 `c[2]`） | 否（用的是赋值前的旧 `c`） |
+        | 形状要求 | 位宽匹配即可 | 必须满足广播规则或形状一致 |
+
+        所以，NumPy 里可以做“先算再赋”的向量操作，但做不了 Verilog 那种“左边切片与右边重叠且逐位依赖更新”的原地递推。如果你的逻辑确实是超前进位那种链式关系，建议用 Python 循环逐位计算，或者用 `np.cumsum`/自定义累积函数来实现等价递推。
+
 * 详细讲讲数电中三个变量 x, y, z 的异或怎么求？
 
     在数字电路中，三个变量 \(x, y, z\) 的异或运算，核心要点是：**异或满足结合律，所以“三变量异或”本身就是有定义的，不需要先规定“先算哪两个”**。下面从定义、真值表、逻辑表达式、电路实现几个角度详细讲。
@@ -352,7 +543,7 @@
     - **电路**：\(n-1\) 个异或门级联或树形实现；
     - **本质**：GF(2) 上的模 2 加法，即奇偶校验。
 
-* yosys综合出的网表并未完全按照我verilog代码的语意，为什么？
+* yosys 综合出的网表并未完全按照我 verilog 代码的语意，为什么？
 
     Yosys 综合出的网表与你 Verilog 代码的“语意”不完全一致，核心原因在于：**你写 Verilog 时所依据的“仿真语义”，与综合器所遵循的“可综合子集语义”本来就是两套不同的规则**。Yosys 只保证综合出的网表在它理解的硬件语义下“功能等价”，而不是在仿真器里逐拍行为完全一致。
 
@@ -501,203 +692,6 @@
 
         如果你对某一种方案（比如 Chisel 的元编程，或 Bluespec 的规则语义）如何具体避开 Verilog 的语义坑感兴趣，可以再展开。
 
-* 半加器与全加器有什么区别
-
-    半加器和全加器都是数字电路中用于二进制加法的基础逻辑电路，它们的核心区别在于**是否处理来自低位的进位输入**。
-
-    ### 1. 半加器
-    - **功能**：只能对两个 1 位二进制数（A 和 B）进行相加，输出“和”与“进位”。
-    - **输入**：2 个（A、B），没有进位输入。
-    - **输出**：2 个（Sum 和、Carry 进位）。
-    - **逻辑关系**：
-      - Sum = A ⊕ B（异或）
-      - Carry = A · B（与）
-    - **局限**：无法接收来自低位的进位，因此不能直接级联构成多位加法器。
-
-    ### 2. 全加器
-    - **功能**：对两个 1 位二进制数以及来自低位的进位输入（Cin）三者相加，输出“和”与向高位的进位。
-    - **输入**：3 个（A、B、Cin）。
-    - **输出**：2 个（Sum、Cout）。
-    - **逻辑关系**：
-      - Sum = A ⊕ B ⊕ Cin
-      - Cout = AB + Cin(A ⊕ B)
-    - **优势**：可以级联，多个全加器串联即可构成多位二进制加法器（如行波进位加法器）。
-
-    ### 核心区别总结
-    | 对比项 | 半加器 | 全加器 |
-    |--------|--------|--------|
-    | 输入个数 | 2 个（A、B） | 3 个（A、B、Cin） |
-    | 是否处理低位进位 | 否 | 是 |
-    | 能否级联构成多位加法器 | 不能直接级联 | 可以级联 |
-    | 电路复杂度 | 较简单 | 较复杂（可由两个半加器加一个或门构成） |
-
-    简而言之：**半加器只算两个位，全加器还能把低位传来的进位一起算进去**，因此全加器是多位加法器的基本单元。
-
-    * 半加器有什么应用吗
-
-        半加器虽然功能简单、不能直接级联构成多位加法器，但它在数字电路和教学中仍有不少实际应用，主要集中在**不需要进位输入**或**需要独立处理进位/和**的场合。
-
-        ### 1. 构成全加器
-        这是半加器最经典的应用。一个全加器可以由**两个半加器 + 一个或门**组成：
-        - 第一个半加器处理 A、B，得到中间和 S1 与进位 C1；
-        - 第二个半加器处理 S1 与 Cin，得到最终和 Sum 与进位 C2；
-        - C1 与 C2 通过或门得到 Cout。
-
-        因此半加器是全加器的基本构建模块。
-
-        ### 2. 多位加法器的最低位
-        在行波进位加法器中，**最低位（LSB）没有来自低位的进位输入**，因此可以用半加器代替全加器，节省一个输入和部分逻辑门。更高位才需要全加器。
-
-        ### 3. 增量器 / 加 1 电路
-        对二进制数加 1 时，最低位相当于“某位 + 1”，可用半加器实现最低位的求和与进位，再配合全加器向上传播进位。类似地，某些计数器、地址递增电路中会用到半加器思想。
-
-        ### 4. 奇偶校验与模 2 加法
-        半加器的“和”输出就是异或运算，即模 2 加法。因此半加器（或其中的异或门）可用于：
-        - 奇偶校验位生成与检测；
-        - 二进制数的奇偶性判断；
-        - 简单的模 2 运算电路。
-
-        ### 5. 比较器与错误检测
-        两个 1 位二进制数相加时，半加器输出的“和”为 0 且“进位”为 0 等组合，可用于简单的一致性/错误检测逻辑。异或部分也常用于“不等”检测。
-
-        ### 6. 教学与逻辑设计入门
-        半加器是讲解组合逻辑、真值表、卡诺图、异或/与门综合的经典例子，也是理解全加器和多位加法器的基础。
-
-        ### 7. 资源受限时的优化
-        在某些 FPGA/ASIC 设计中，如果某一位明确不需要进位输入（如最低位、某些专用数据通路），用半加器比全加器更省资源、延迟更低。
-
-        **总结**：半加器的直接独立应用不如全加器广泛，但它作为全加器的子模块、多位加法器的最低位、加 1/计数电路、奇偶校验与模 2 运算的基本单元，仍然有明确且实用的价值。
-
-* 这两种写法有什么区别，综合出来的结果一样吗
-
-    ```verilog
-    // 写法一
-	wire g, p;
-    assign g = a & b;
-    assign p = a ^ b;
-    assign s = p ^ c_in;
-    assign c_out = g | (p & c_in);
-    
-
-    // 写法二
-    reg g, p;
-    always @(a, b, c_in) begin
-        g = a & b;
-        p = a ^ b;
-        s = p ^ c_in;
-        c_out = g | (p & c_in);
-    end
-    ```
-
-    这两种写法在**综合成实际硬件电路后，结果通常是一样的**。它们描述的是同一个全加器逻辑，最终都会映射为相同的组合逻辑门电路。
-
-    不过，它们在**代码语义、仿真行为以及编码规范性**上存在区别。
-
-    **主要区别**
-
-    1.  **数据类型与赋值方式不同**
-
-        *   **写法一**：使用 `assign` 连续赋值语句。被赋值的信号必须声明为 `wire` 类型。`assign` 语句在模块中并发执行，任何右侧操作数变化都会立即重新计算并更新左侧线网。
-
-        *   **写法二**：使用 `always` 过程块。被赋值的信号必须声明为 `reg` 类型（尽管综合后不一定是寄存器）。块内的语句按顺序执行，`=` 是阻塞赋值，意味着下一条语句会使用上一条语句更新后的值。
-
-    2.  **敏感列表的潜在风险**
-
-        *   **写法一**：没有敏感列表的概念，逻辑关系是持续的，因此不存在遗漏信号的风险。
-
-        *   **写法二**：使用了 `always @(a, b, c_in)`。虽然在这个简单的全加器例子中，列表包含了所有输入，是正确的。但如果在更复杂的组合逻辑中遗漏了某个输入信号（例如内部产生的中间变量），仿真结果会出错，尽管综合工具可能仍会综合出正确电路，导致**仿真与硬件行为不一致**的风险。现代编码规范更推荐使用 `always @(*)` 或 `always_comb` 来避免这种错误。
-
-    3.  **编码风格与推荐用法**
-
-        *   **写法一**：属于数据流建模，代码简洁，是描述简单组合逻辑（如这些布尔方程）最直接、最不易出错的方式。
-
-        *   **写法二**：属于行为级建模。虽然用 `always` 块写组合逻辑完全可以，但通常建议仅在需要描述较复杂的条件分支（如 `if-else`、`case`）时使用。对于纯粹的布尔等式，使用 `assign` 更符合惯例。
-
-    **仿真上的细微差别**
-
-    在仿真器中，`assign` 和 `always` 块触发更新的时刻可能有极细微的调度差异，但在功能正确的代码下，最终稳定后的逻辑值是一致的。真正导致仿真结果不同的是**写法二中的敏感列表是否完整**，以及**是否误用了非阻塞赋值（`<=`）**。在组合逻辑的 `always` 块中如果误用 `<=`，会因读取旧值而导致错误的仿真结果（尽管某些情况下综合工具仍可能综合出正确电路，但这属于不良代码）。
-
-    ---
-
-    **总结**：为了代码的健壮性和可读性，对于你给出的这个全加器逻辑，**推荐使用写法一（`assign`）**。如果一定要用 `always` 块，请确保使用 `always @(*)` 和阻塞赋值 `=`。
-
-    注：
-
-    1. 自己手动用 yosys 试了下，综合出来的网表确实一模一样
-
-    2. 尝试把 always 里的一些敏感信号删去，yosys 综合出来的仍是一模一样。下面是 ai 的分析：
-
-        用本机 Yosys 0.71+230，显式把 carry_lookahead_adder_1_bit 设为综合顶层，分别启用 第 23、24 行 (top.v:23)。去掉源码位置属性后，两个网表逐字一致：都是 3 个 NAND、2 个 XOR，没有锁存器。
-
-        原因是敏感列表在 RTL 仿真和这里的综合中作用不同。 Yosys 前端把这两个 always 都当作纯组合逻辑处理。虽然第 23 行的 @(a, b) 漏了 c_in，但 c_in 仍然参与 s 和 c_out 的计算，所以综合出的门电路仍然接了 c_in。两次综合日志都打印了 Assuming pure combinatorial block。 (github.com (https://github.com/YosysHQ/yosys/blob/main/frontends/ast/genrtlil.cc?utm_source=openai))
-
-        用 Icarus Verilog 跑 RTL 仿真，固定 a=0, b=1，只把 c_in 从 0 改成 1：
-
-        | 写法 | {c_out, s} |
-        |---|---|
-        | always @(a, b) | 01 → 01，块没被触发 |
-        | always @(a, b, c_in) | 01 → 10，正常更新 |
-
-        所以网表相同，不代表 RTL 仿真等价。这里建议用 always @*，让敏感列表自动包含 c_in。实验没有改动项目文件。
-
-    3. Yosys 没有“完全遵循 Verilog 仿真语义，否则报错”的全局开关。 但针对你碰到的敏感列表问题，可以让它在生成网表前直接失败：
-
-        yosys \
-          -W 'Assuming pure combinatorial block' \
-          -e 'Assuming pure combinatorial block' \
-          -p 'read_verilog top.v; synth -top carry_lookahead_adder_1_bit; write_verilog synth.v'
-
-        我用你本机的 Yosys 0.71+230 验证了：读到 第 23 行 (top.v:23) 时就报错，退出码为 1，不会执行 write_verilog。单独用 -e 不行，因为原消息是 Note；-W 先把它升级为警告，-e 再把警告升级为错误。
-
-        这个规则会同时拒绝第 23 和第 24 行。 Yosys 对完整和不完整的显式组合敏感列表都发同一条提示。这样可以在构建里强制组合块写成 always @*；但你这个“只有 c_in 变化时保持输出”的需求不能靠改成 @* 实现，仍然需要显式写出存储和更新条件。
-
-        这条规则只拦截一种已知风险，不是等价性检查。要验证你关心的行为，可以把上一轮的“只改变 c_in，断言输出保持”测试同时跑在 RTL 和综合网表上，用事件驱动仿真器（例如 Icarus Verilog），任何一边失败就让构建失败。
-
-* verilator 报错如上，分析下原因
-
-    ```
-    %Error-PROCASSWIRE: top.v:26:9: Procedural assignment to wire, perhaps intended var (IEEE 1800-2017 6.5): 'c_out'
-                                  : ... In instance carry_lookahead_adder_1_bit
-       26 |         c_out = g | (p & c_in);
-          |         ^~~~~
-    %
-    ```
-
-    这个报错的原因很明确：**你在 `always` 块（过程块）里给一个被声明为 `wire` 类型的信号 `c_out` 赋值了**。在 Verilog/SystemVerilog 的语义里，`wire`（线网）必须由连续赋值（`assign`）或模块端口驱动，不能作为 `always`/`initial` 块里的赋值目标；过程赋值的左值必须是变量类型（`reg` 或 SystemVerilog 的 `logic`/`var`）。
-
-    ### 为什么 Verilator 要报这个错
-
-    Verilator 做的是严格的语义检查。你的代码 `c_out = g | (p & c_in);` 出现在一个 `always` 块（或 `always_comb`）内部，这属于**过程赋值**。但 `c_out` 被声明成了 `wire`，于是 Verilator 抛出 `PROCASSWIRE` 错误。
-
-    有些综合工具（比如某些 FPGA 工具链）对 `wire` 和 `reg` 的区别管得比较松，会自动把被过程赋值的 `wire` 当成寄存器处理，所以代码能烧进板子跑。但仿真器（尤其是 Verilator）会严格按照 IEEE 标准拒绝这种写法。这是**代码本身不符合标准**，不是工具太苛刻。
-
-    ### 怎么改
-
-    根据你 `c_out` 的驱动方式，二选一：
-
-    **方案一：保留过程块，把 `c_out` 改成变量类型**
-
-    如果 `c_out` 确实是在 `always_comb` 或 `always @*` 里组合逻辑算出来的，就把声明改成：
-
-    ```verilog
-    // 原来： output wire c_out;  或  wire c_out;
-    output logic c_out;   // SystemVerilog 写法
-    // 或者（纯 Verilog-2001）
-    output reg c_out;
-    ```
-
-    **方案二：去掉过程块，改成连续赋值**
-
-    如果这个逻辑本来就是纯组合的，也可以保留 `wire` 声明，把 `always` 块里的赋值改成 `assign`：
-
-    ```verilog
-    assign c_out = g | (p & c_in);
-    ```
-
-    这样 `wire` 由连续赋值驱动，完全合法。
-
-    **不要**简单地把所有 `wire` 批量替换成 `reg` 就完事——只改真正需要过程赋值的那个信号，否则可能引入多驱动或端口类型冲突。
-
 * localparam integer CNT_WIDTH   = $clog2(HALF_PERIOD);
 cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
@@ -790,95 +784,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
     如果你只是想在仿真中模拟一个简单的寄存器读写设备，可以看看 GitHub 上的 `pci-edu` 项目，它用 Verilator 模拟了一个 QEMU 的 PCI 教学设备，虽然它可能没有直接展示完整的 QEMU 对接流程，但能提供一个 RTL 视角的参考。
 
-* 什么仿真器可以仿真 verilog 写的 testbench
-
-    可以仿真 Verilog Testbench 的工具很多，主要分为**开源免费**和**商业/厂商自带**两大类。选择哪一款，通常取决于你的项目规模、对速度的要求，以及是否已经安装了特定的开发环境。
-
-    ### 开源仿真器
-
-    如果你追求轻量、免费，或者是在 Linux 环境下工作，开源工具是很好的选择。
-
-    *   **Icarus Verilog (iverilog)**：这是最经典、使用最广泛的开源事件驱动仿真器之一。它对 Verilog 标准的支持很好，轻量且易于安装，非常适合用来跑功能性的 Testbench（支持 `initial` 块、延时等不可综合语法）。很多在线平台（如 EDA Playground）的后端也是用它。
-    *   **Verilator**：如果你追求极致的仿真速度，Verilator 是首选。它不像传统仿真器那样解释执行，而是将 Verilog/SystemVerilog 代码**编译成 C++ 或 SystemC** 模型来运行，速度极快。但需要注意，它主要针对**可综合**代码，对 `initial` 块、延时（`#`）等 Testbench 中常用的非综合语法的支持有限，有时需要你编写 C++ 测试台来配合。
-    *   **其他**：NVC 近期也加入了对 Verilog 的实验性支持，并且是少数尝试支持混合语言（VHDL+Verilog）仿真的开源工具之一。
-
-    ### 商业/厂商自带仿真器
-
-    如果你在使用特定厂商的 FPGA，或者在企业环境中，通常会有更完善、支持更全面的商业工具。
-
-    *   **Vivado Simulator (xsim)**：如果你使用 AMD (Xilinx) 的 FPGA，Vivado 自带的仿真器是免费且无需额外授权的。它支持 Verilog/SystemVerilog/VHDL，功能齐全，能很好地仿真包含 `initial` 块和延时的 Testbench，适合 FPGA 开发者。
-    *   **ModelSim / QuestaSim**：这是业界非常流行的仿真工具（现属于 Siemens EDA），功能强大，调试界面友好。很多高校和企业都在使用，几乎支持所有 Verilog/SystemVerilog 语法。
-    *   **VCS / Xcelium**：这是 Synopsys 和 Cadence 的高端仿真器，通常用于大规模 ASIC 验证。Vivado 也支持调用它们进行联合仿真。
-
-    ### 如何选择？
-
-    *   **如果你只是想快速验证一个简单的小模块**：直接用 **Icarus Verilog**，安装方便，语法支持全。
-    *   **如果你在开发大型设计，且 Testbench 也是可综合风格或愿意用 C++ 写激励**：考虑 **Verilator**，速度优势明显。
-    *   **如果你在用 AMD FPGA 做项目**：直接用 **Vivado Simulator** 即可，环境集成好，省事。
-    *   **如果你在学校或公司，已经有 **ModelSim** 授权**：用它体验通常最好，波形查看和调试功能很成熟。
-
-* verilog 中，给一个 reg 变量赋值，它可以一拍完成吗？
-
-    在 Verilog 中，给一个 `reg` 变量赋值**是否可以一拍完成**，取决于几个因素，不能一概而论。下面分情况说明：
-
-    ## 1. 组合逻辑赋值（阻塞赋值 `=`）
-
-    ```verilog
-    always @(*) begin
-        r = a & b;   // 立即生效，没有"拍"的概念
-    end
-    ```
-
-    这种是**组合逻辑**，赋值是立即生效的，不存在"几拍"的问题。但综合后可能形成组合路径延迟。
-
-    ## 2. 时序逻辑赋值（非阻塞赋值 `<=`）
-
-    ```verilog
-    always @(posedge clk) begin
-        r <= a & b;
-    end
-    ```
-
-    这是最常见的"一拍完成"场景：
-    - 在时钟上升沿采样 `a & b` 的值
-    - 在**下一个时钟沿到来时** `r` 更新为新值
-    - 从时序上看，`r` 在**一个时钟周期后**反映输入的变化
-
-    所以严格说：**采样发生在第 N 拍，`r` 的更新值在第 N+1 拍可见**，这就是通常说的"一拍完成"（一个寄存器延迟）。
-
-    ## 3. 影响"一拍完成"的因素
-
-    | 因素 | 说明 |
-    |------|------|
-    | **组合逻辑深度** | 如果 `r <= f(a,b,c...)` 中 `f` 的组合路径太长，可能无法在**一个时钟周期内**满足建立时间，综合工具会报时序违例，需要流水线拆分 |
-    | **多级赋值** | `r1 <= a; r2 <= r1;` 是两拍延迟，不是一拍 |
-    | **复位** | 异步复位会在复位有效时立即生效，不受时钟节拍限制 |
-    | **跨时钟域** | 如果输入来自另一个时钟域，需要同步器（通常 2 拍），不能直接一拍完成 |
-
-    ## 4. 结论
-
-    - **语法层面**：`always @(posedge clk) r <= expr;` 就是**一拍寄存器延迟**，可以一拍完成（前提是 `expr` 的组合逻辑能在该时钟周期内稳定）。
-    - **物理层面**：能否真正"一拍完成"取决于**时序收敛**——组合逻辑延迟必须小于时钟周期减去建立/保持时间。
-    - 如果 `expr` 太复杂，需要**插入流水线寄存器**拆成多拍。
-
-    所以答案：**语法上可以，物理上要看时序是否满足；复杂表达式可能需要多拍。**
-
-* 乘法器
-
-    设两个 n 位二进制正数 X 和 Y，即
-
-    $$X: X_{n-1} \cdots X_1 X_0$$
-
-    $$Y: Y_{n-1} \cdots Y_1 Y_0$$
-
-    则$X$和$Y$的乘积$Z$有 2n 位，并且式中的$Y_i X$称为部分积，记为$P_i$。显然，两个一位二进制数相乘遵循如下规则：
-
-    $$0 \times 0 = 0; \quad 0 \times 1 = 0; \quad 1 \times 0 = 0; \quad 1 \times 1 = 1$$
-
-    因此$Y_i X_j$可用一个与门实现，记$P_{ij} = Y_i X_j$。
-
-    ![](pics/pic_5.png)
-
 * verilog 中，如何给综合器添加时序或面积约束？
 
     在 Verilog 综合流程中，约束并不写在 Verilog 代码内部，而是通过综合工具支持的**约束文件**或**脚本命令**来施加。具体使用哪种方式，取决于你用的是 ASIC 综合工具（如 Synopsys Design Compiler）还是 FPGA 工具（如 Vivado）。
@@ -941,103 +846,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
     ### 💡 核心原则
     无论用哪种工具，通常都遵循 **“先时序，后面积”** 的优化顺序。先把时序跑通（Slack 为正），再在时序收敛的前提下用增量编译或面积优化策略去压缩面积。如果反过来，先卡死面积，很可能导致时序无法收敛，最终结果反而更差 。
-
-* 这种代码会被综合成超前进位加法器，还是行波加法器？
-
-    ```verilog
-    module add_4(X, Y, sum, C);
-        input [3:0] X, Y;
-        output [3:0] sum;
-        output C;
-
-        assign {C, Sum} = X + Y;
-    endmodule
-    ```
-
-    这段代码会被综合成什么类型的加法器，**并没有一个固定的标准答案**，它完全取决于你使用的综合工具以及目标器件（FPGA 或 ASIC）。
-
-    不过，在常见的 FPGA 设计流程中，它大概率会被综合成**基于专用进位链的行波进位加法器（Ripple-Carry Adder, RCA）**，或者直接映射到 DSP 硬核中。
-
-    ### 🔍 为什么答案不唯一？
-
-    综合工具的工作是将你的行为级描述（`X + Y`）映射到目标器件最有效的物理资源上。不同工具和器件的策略不同：
-
-    *   **在 FPGA 上（如 Xilinx/Altera）**：FPGA 内部有专门的、高度优化的**进位链（Carry Chain）** 硬件。当综合工具（如 Vivado 或 Quartus）看到 `+` 运算符时，通常会识别出这是一个加法操作，并将其映射到这些专用进位链上。这种实现结构上虽然是“行波”式的，但因为是专用硬件，速度比用通用逻辑搭出来的行波加法器快得多。此外，根据位宽和上下文，工具也可能将其推断为 DSP 硬核（如 Xilinx 的 DSP48）的一部分。
-    *   **在 ASIC 上**：综合工具（如 Design Compiler）会根据你的时序约束和工艺库来优化。它可能会选择行波进位、超前进位（CLA）或并行前缀加法器，具体取决于哪种结构在满足时序的前提下面积最小。
-    *   **特定工具的行为**：有些工具或流程允许你进行控制。例如，开源工具 Yosys 在某些版本或配置下，可能会将剩余的加法器实现为 **Brent-Kung 超前进位加法器**。而在一些 OpenLane 流程中，甚至可以通过设置 `SYNTH_ADDER_TYPE` 变量来强制指定使用行波（RCA）或选择进位（CSA）加法器。
-
-    ### 💡 建议
-
-    你不需要（也很难）手动去“编写”一个特定的加法器结构（比如显式地写出 CLA 的逻辑门）。使用 `+` 运算符是**最推荐**的做法，因为它向工具清晰地表达了“加法”的意图，让工具能利用目标器件最优的底层资源。
-
-    如果你确实关心最终实现的性能（速度/面积），最可靠的方法是：
-    1.  编写包含 `+` 运算符的代码。
-    2.  运行综合工具。
-    3.  **查看综合报告或网表**，确认工具实际推断出了什么结构（例如，是否使用了进位链、DSP 或特定的逻辑单元）。
-    4.  如果不满足时序，再考虑调整代码或添加时序约束。
-
-    * 什么是进位链（Carry Chain） 硬件？
-
-        进位链（Carry Chain）是 FPGA 内部一种**专用的硬件连线与逻辑资源**，专门用于在相邻的逻辑单元之间快速传递进位信号。它的核心价值在于**绕过了通用的可编程互连网络**，从而极大地降低了进位传播的延迟。
-
-        ### 🧱 它是什么，长什么样？
-
-        在 FPGA 内部（以 Xilinx 7 系列为例），进位链通常体现为 `CARRY4` 这样的硬核原语，它和查找表（LUT）、触发器（FF）一起被封装在可配置逻辑块（CLB）的 Slice 里。
-
-        你可以把它理解成一条专门走“进位”信号的**高速直达通道**。当你在代码里写 `X + Y` 时，综合工具会尽量利用这条通道来构建加法器。
-
-        ### ⚙️ 它是怎么工作的？
-
-        它的工作原理巧妙地利用了 LUT 和专用多路选择器（MUX）的配合，核心逻辑基于两个信号：
-        *   **传播（Propagate）**：由 LUT 计算出 `S = A ^ B`。
-        *   **生成（Generate）**：由 LUT 计算出 `D = A`（或 B）。
-
-        进位链内部的专用 MUX 会根据 `S` 的值快速决定是“传递”上一级的进位，还是“生成”本地的新进位。由于这个选择路径是硬连线的，延迟极短且固定（在 7 系列 FPGA 中，单级延迟可低至约 **25ps ~ 53ps**）。
-
-        ### 💡 它为什么重要？
-
-        *   **速度极快**：对于加法器这种进位需要逐位传递的运算，走通用布线会非常慢。进位链让几十位甚至上百位的加法也能保持较好的时序性能。
-        *   **节省通用资源**：如果不用进位链，实现一个加法器需要消耗大量的 LUT 和布线资源。利用进位链，逻辑可以非常紧凑地映射到专用硬件上。
-        *   **应用广泛**：除了做加法器/计数器，工程师还会利用它固定的微小延迟来构建**时间数字转换器（TDC）**，用于高精度的时间测量（如测量信号在芯片内的传播时间）。
-
-        这也解释了为什么你之前那段 `X + Y` 的代码，在 FPGA 上综合后，大概率会被映射到这种结构上——因为这是工具利用芯片物理特性实现加法的最优解。
-
-    * 所以进位链本质也是超前进位？
-
-        不是的，这个理解需要纠正一下。**进位链本质上更接近行波进位（Ripple-Carry），而不是超前进位（Lookahead Carry）。**
-
-        ### 🔍 关键区别
-
-        **行波进位（Ripple-Carry）** 的核心特点是：进位信号**逐级串行传递**。第 N 位的进位必须等第 N-1 位的进位算出来之后才能确定，延迟随位宽线性增长。
-
-        **超前进位（Lookahead Carry）** 的核心特点是：通过额外的逻辑**并行地**提前计算出每一位的进位，打破串行依赖，延迟随位宽呈对数增长。
-
-        ### 🧱 进位链的真实结构
-
-        回到 FPGA 的进位链（如 Xilinx 的 `CARRY4`），它的工作方式是：
-
-        - 每一级进位链根据本级的 `Propagate`（`S = A ^ B`）信号，**选择**是传递上一级的进位，还是生成本地的新进位。
-        - 这个选择是通过一个**专用的多路选择器（MUX）** 完成的，进位仍然是**一级一级串行往下传**的。
-
-        也就是说，进位链的拓扑结构是**串行的行波链**，只不过它把“与门/或门”的通用逻辑换成了**硬连线的专用 MUX**，并且走的是**专用短连线**而非通用可编程互连，所以每一级的延迟极小且固定。
-
-        ### 💡 那它为什么快？
-
-        进位链快的原因**不是**因为它像超前进位那样并行计算，而是因为：
-
-        1. **专用硬件**：MUX 是硬核，不是用 LUT 搭的。
-        2. **专用布线**：进位信号走的是 Slice 内部的直连线路，不经过通用互连矩阵。
-        3. **固定微小延迟**：每级延迟约几十皮秒，远小于通用布线的延迟。
-
-        所以它本质上是一条**被硬件加速了的行波进位链**。位宽很大时，它的延迟仍然是线性增长的（只是斜率很小），而真正的超前进位加法器延迟是对数增长的。
-
-        ### 📌 一句话总结
-
-        > 进位链 = **行波结构 + 专用硬件加速**，不是超前进位。它用“串行但极快”的方式实现了加法，而不是用“并行提前计算”的方式。
-
-* 用门级和 rtl 级抽象描述的 verilog hdl 模块可以用综合器自动转换成标准的逻辑网表（即 edif 文件或电子设计接口文件）
-
-    门级 verilog 语言又称为 verilog 网表（verilog netlist）
 
 * 详细讲讲 verilog 中 event 的用法
 
@@ -1175,137 +983,11 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
         hardreg_top 是一个用于验证 4 位寄存器 hardreg 的测试平台：它产生周期为 100 的时钟，按 100 时间单位步进地给 data 施加 1~15 的二进制序列，在每个时钟上升沿打印状态；并通过事件在每轮测试后翻转低有效清零信号 clearb，从而同时检验正常寄存和异步清零两种行为，最后用 $finish 结束仿真。
 
-* 只有最左值的 x / z 会被扩展
-
-    example:
-
-    ```verilog
-    reg [7:0]V
-    initial begin
-        V = 8'b0;  // 8'b0000_0000
-        V = 8'b1;  // 8'b0000_0001
-        V = 8'bX;  // 8'bXXXX_XXXX
-        V = 8'BZX;  // 8'bZZZZ_ZZZX
-        V = 8'BXXZZ;  // 8'BXXXX_XXZZ
-        V = 8'b1x;  // 8'b0000_001X
-    end
-    ```
-
 * 位拼接运算符必须指明位数，若不指明则隐含着为 32 位的二进制数（即整数）
 
     example:
 
     `{1,0}`等价于`64'H0000000010000000`
-
-* 使 led 闪烁的一份 verilog 代码
-
-    `top.v`:
-
-    ```verilog
-    module top(
-        input clk,
-        input rst_n,
-        output reg led
-    );
-        always @(posedge clk or negedge rst_n) begin
-            if (!rst_n) begin
-                led <= 1'b0;
-            end
-            else begin
-                led <= ~led;
-            end
-        end
-    endmodule
-    ```
-
-    `sim_main.cpp`:
-
-    ```cpp
-    #include "verilatedos.h"
-    #include <verilated.h>
-    #include <verilated_vcd_c.h>
-    #include <Vtop.h>
-    #include <stdio.h>
-
-    int main(int argc, const char **argv) {
-        Verilated::commandArgs(argc, argv);
-        Verilated::traceEverOn(true);
-
-        Vtop *top = new Vtop;
-        vluint64_t sim_time = 0;
-        VerilatedVcdC *tfp = new VerilatedVcdC;
-        top->trace(tfp, 99);
-        tfp->open("led_blink.vcd");
-        
-        top->clk = 0;
-        top->rst_n = 0;
-        // 保持复位一段时间
-        for (int i = 0; i < 5; i++) {
-            top->clk = !top->clk;
-            top->eval();
-            sim_time += 1;
-            tfp->dump(sim_time);
-        }
-        top->rst_n = 1;  // 释放复位
-
-        for (int i = 0; i < 10; ++i) {
-            top->clk = !top->clk;
-            top->eval();
-            sim_time += 1;
-            tfp->dump(sim_time);
-            printf("clk = %d, led = %d\n", top->clk, top->led);
-        }
-
-        tfp->close();
-        delete tfp;
-        tfp = nullptr;
-        top->final();
-        delete top;
-        return 0;
-    }
-    ```
-
-    `Makefile`:
-
-    ```makefile
-    default:
-        verilator --cc --exe --build --trace sim_main.cpp top.v
-
-    clean:
-        cd obj_dir && rm *
-    ```
-
-    注：
-
-    1. 这个项目加入了 duMp 波形的功能，
-
-        必要的代码：
-
-        ```cpp
-        #include <verilated_vcd_c.h>
-        ...
-        Verilated::traceEverOn(true);
-        ...
-
-        vluint64_t sim_time = 0;
-        VerilatedVcdC *tfp = new VerilatedVcdC;
-        top->trace(tfp, 99);
-        tfp->open("led_blink.vcd");
-        ...
-        sim_time += 1;
-        tfp->dump(sim_time);
-        ...
-        tfp->close();
-        delete tfp;`
-        ```
-
-        makefile 中需要加`--trace`:
-
-        ```makefile
-        verilator --cc --exe --build --trace sim_main.cpp top.v
-        ```
-
-    2. verilog 代码中 initial 模块不可综合，必须使用复位信号进行赋初值。
 
 * synth
 
@@ -1495,64 +1177,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
     ### 补充：在时序优化中的“打拍”
 
     在纯同步的流水线设计（如 AXI 握手）中，“打拍”有时也指为了改善时序（Timing）而在组合逻辑中间插入寄存器，把长路径切短。不过，在这种语境下说“两级流水打拍”通常意味着为了满足流水线时序而插入了一级或两级寄存器，属于流水线切割，而非跨时钟域同步。如果你是在跨时钟域或异步信号处理的语境下听到这个词，它指的就是上述的**两级同步器**。
-
-* verilog 中，wire [7:0] A; wire [3:0] B; 我想让 B 赋值给 A 的高 4 位，怎么办？
-
-    在 Verilog 中，有几种方式可以把 `B` 赋值给 `A` 的高 4 位：
-
-    ## 方法 1：位选 + 拼接（最常用）
-
-    ```verilog
-    assign A[7:4] = B;
-    ```
-
-    低 4 位可以根据需要赋其他值，比如：
-
-    ```verilog
-    assign A = {B, 4'b0000};   // 高4位=B，低4位=0
-    assign A = {B, A[3:0]};    // 高4位=B，低4位保持原值（注意不能这样写，会组合环）
-    ```
-
-    ⚠️ 注意：`assign A = {B, A[3:0]};` 这种写法会形成组合逻辑环，**不行**。如果低 4 位要保留，应该拆成不同驱动或者用寄存器：
-
-    ```verilog
-    // 如果 A 是 wire，低 4 位必须由其他地方驱动
-    wire [3:0] low_part;
-    assign A = {B, low_part};
-    ```
-
-    ## 方法 2：直接在 always 块中赋值（A 需要是 reg）
-
-    ```verilog
-    reg [7:0] A;
-    wire [3:0] B;
-
-    always @(*) begin
-        A[7:4] = B;
-        // A[3:0] 保持或赋其他值
-    end
-    ```
-
-    ## 方法 3：拼接赋值
-
-    ```verilog
-    assign A = {B, A_low};  // A_low 是低 4 位来源
-    ```
-
-    ## 关键点
-
-    - `wire` 类型**不能**在 `always` 块里赋值，只能用 `assign` 连续赋值。
-    - 如果 A 是 `wire` 且要部分赋值（只赋高 4 位），低 4 位必须有其他驱动源，否则是悬空（z）。
-    - 如果低 4 位想保持"上一拍的值"，A 必须是 `reg` 并在 `always` 块里只更新 `A[7:4]`：
-
-    ```verilog
-    reg [7:0] A;
-    always @(posedge clk) begin
-        A[7:4] <= B;   // 低4位保持不变
-    end
-    ```
-
-    **最推荐**：如果只是单纯把 B 放到 A 高 4 位，用 `assign A[7:4] = B;` 最简洁清晰。
 
 * @(A) count = count + 1; 详细讲讲这种写法。这个是只作用于一行吗？可以写 begin end  吗？
 
@@ -1778,24 +1402,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
     本质上，这段代码用"阻塞在事件上"的方式，实现了一个**由两个信号交替驱动的脉冲计数器**。
 
-* case 语句会只执行第一个匹配的语句，然后自动退出 case
-
-* case 语句可以一行写多个条件：
-
-    ```verilog
-    A = 0;
-    B = 0;
-    casex(ADDRESS)
-        5'b00???: A = 1;
-        5'b01???: B = 1;
-        5'b10?00, 5'b11?00:
-            begin
-                A = 1;
-                B = 1;
-            end
-    endcase
-    ```
-
 * 详细讲讲 verilog 中 case, casex, casez 的区别
 
     In Verilog, the core difference between `case`, `casez`, and `casex` lies in **how they treat the uncertainty values `x` and `z` during matching**.
@@ -1832,8 +1438,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
     2.  **Use `casez` cautiously**: If you must ignore certain bits, use `casez` with `?`, but ensure the tested signal does not produce unexpected `z`.
     3.  **Disable `casex`**: In RTL design, `casex` can hide critical `x`-state errors and should be avoided.
     4.  **Upgrade to `case inside`**: If conditions permit, migrate to SystemVerilog's `case inside`.
-
-* `8'bZ0 = 8'bZZZZ_ZZZ0`
 
 * `input P[3:0], Q[3:0], R[3:0];`这样写是可以的。
 
@@ -1977,235 +1581,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
         1. $value $plusargs 有点像 module parameter, 或者环境变量
 
-* $random
-
-    返回一个 32 位的随机数，带符号。
-
-    通常用法：
-
-    ```verilog
-    $random % b  // b > 0
-    // 输出的范围为 (-b + 1):(b - 1)
-    ```
-
-    example:
-
-    ```verilog
-    reg[23:0] rand;
-    rand = $random % 60;  // -59 ~ 59
-
-    reg[23:0] rand;
-    rand = {$random} % 60;  // 0 ~ 59
-    ```
-
-    example 2: 产生宽度随机的随机脉冲序列作为测试信号源
-
-    ```verilog
-    `timescale 1ns/1ns
-    module random_pulse(dout);
-        output [9:0] dout;
-        reg [9:0] dout;
-
-        integer delay1, delay2, k;
-        initial begin
-            # 10 dout = 0;
-            for (k = 0; k < 100; k = k + 1) begin
-                delay1 = 20 * ({$random} % 6);
-                // delay1 在 0 ~ 100 ns 间变化
-                delay2 = 20 * (1 + {$random} % 3);
-                // delay2 在 20 ~ 60 ns 间变化
-                #delay1 dout = 1 << ({$random} % 10);
-                // dout 的 0 ~ 9 位中随机出现 1, 并出现的时间在 0 ~ 100 ns 间变化
-                #delay2 dout = 0;
-                // 脉冲的宽度在 20 ~ 60 ns 间变化
-            end
-        end
-    endmodule
-    ```
-
-* $readmemb, $readmemh
-
-    从文件中读取数据到存储器中。
-
-    * $readmemb("<data_file_name>", <memory_name>);
-
-    * $readmemb("<data_file_name>", <memory_name>, <start_addr>);
-
-    * $readmemb("<data_file_name>", <memory_name>, <start_addr>, <end_addr>); 
-
-    * $readmemh("<data_file_name>", <memory_name>);
-
-    * $readmemh("<data_file_name>", <memory_name>, <start_addr>);
-
-    * $readmemh("<data_file_name>", <memory_name>, <start_addr>, <end_addr>);
-
-    其中 b 表示二进制，h 表示十六进制。
-
-    example:
-
-    ```verilog
-    module test;
-        reg [7:0] memory[0:7];
-        integer i;
-
-        initial begin
-            // 读取数据
-            $readmemb("init.dat", memory);
-            // 显示初始化后的存储器的内容
-            for (i = 0; i < 8; i = i + 1) begin
-                $display("memory[%d] = %b", i, memory[i]);
-            end
-        end
-    endmodule
-    ```
-
-    `init.dat`:
-
-    ```
-    @002
-    11111111 01010101
-    00000000 10101010
-
-    @006
-    1111zzzz 00001111
-    ```
-
-    其中`@`开头的数字表示地址。数据文件可以使用`/* xxx */`和`//`进行注释。
-
-    output:
-
-    ```
-    Memory[0] = xxxxxxxx
-    Memory[1] = xxxxxxxx
-    Memory[2] = 11111111
-    Memory[3] = 01010101
-    Memory[4] = 00000000
-    Memory[5] = 10101010
-    Memory[6] = 1111zzzz
-    Memory[7] = 00001111
-    ```
-
-* $monitor
-
-    格式：
-
-    ```verilog
-    $monitor(p1, p2, ..., pn);
-    $monitor;
-    $monitoron;
-    $monitoroff;
-    ```
-
-    监控和输出参数列表中的表达式或变量值。
-
-    其参数列表中输出控制格式字符串和输出表列的规则和 $display 中的一样。
-
-    example:
-
-    ```verilog
-    $monitor($time, , "rxd = %b  txd = %b", rxd, txd);
-    ```
-
-    使用 $time 后，参数列表中变量或表达式的值同时发生变化的时刻可以通过标明同一时刻的多行输出来显示。（没看明白）
-
-    在 $display 中也可以这样使用。
-
-    上面的语句中，`, ,`代表一个空参数，空参数在输出时显示为空格。
-
-    * $monitoron, $monitoroff，打开或关闭 monitor
-
-        当调用 $monitoron 时，总是立刻输出显示当前时刻参数列表中的值, 通常用于输出初始值
-
-        默认情况下，monitor 是打开的。
-
-        $monitor 通常在 initial 块中调用。
-
-* $time
-
-    返回一个 64 位的整数来表示当前仿真时刻值
-
-    example:
-
-    ```verilog
-    `timescale 10 ns/1 ns
-    module test;
-        reg set;
-        parameter p=1.6;
-        initial begin
-            $monitor($time, ,"set = ", set);
-            # p set = 0;
-            # p set = 1;
-        end
-    endmodule
-    ```
-
-    output:
-
-    ```
-    0 set = x
-    2 set = 0
-    3 set = 1
-    ```
-
-    可以看出 time 先取 1.6 和 3.2，然后再取整。
-
-* $realtime
-
-    返回实数时间。
-
-    ```verilog
-    `timescale 10 ns/1 ns
-    module test;
-        reg set;
-        parameter p=1.55;
-        initial begin
-            $monitor($realtime, , "set = ", set);
-            # p set = 0;
-            # p set = 1;
-        end
-    endmodule
-    ```
-
-    output:
-
-    ```
-    0 set=x
-    1.6 set=0
-    3.2 set=1
-    ```
-
-* $finish
-
-    syntax:
-
-    ```verilgo
-    $finish;
-    $finish(n);
-    ```
-
-    退出仿真器，结束仿真过程。
-
-    n 取值：
-
-    * 0: 不输出任何信息
-
-    * 1: 输出当前仿真时刻和位置
-
-    * 2: 输出当前仿真时刻、位置和在仿真过程中所用 memory 以及 cpu 的时间统计。
-
-    默认为 1.
-
-* $stop
-
-    syntax:
-
-    ```verilog
-    $stop;
-    $stop(n);
-    ```
-
-    把 eda 工具置成暂停模式，在仿真环境下给出一个交互式命令提示符, 将控制权交给用户。
-
 * 详细讲讲 verilog 中的分频器与倍频器
 
     在Verilog与FPGA设计中，**分频器**通常指用逻辑资源（计数器、触发器）将输入时钟频率降低；而**倍频器**的情况比较特殊：纯Verilog逻辑几乎无法稳定地生成比输入时钟更快的时钟，实际工程中倍频主要依赖FPGA内部的**锁相环（PLL）或混合模式时钟管理器（MMCM）** 硬件资源，Verilog代码仅负责例化IP核。
@@ -2229,97 +1604,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
     工程上的倍频，一律走**硬件专用资源**这条路。Xilinx 7系列及以后的FPGA内部有**时钟管理单元（CMT）**，包含PLL和MMCM。你在Vivado中配置PLL IP核，设定输入频率（如板载50MHz）和期望输出频率（如100MHz、200MHz），工具会自动计算倍频/分频参数。Verilog代码只需要例化这个IP核，把输入时钟接进去，输出时钟接出来即可。PLL的优势是输出时钟质量高、抖动小、相位可调，且不占用通用逻辑资源。
 
     所以，一个实用的设计原则是：**降频用计数器，升频用PLL**。只有在极少数需要节省PLL资源、且对时钟质量要求不高的场合，才会考虑用逻辑分频；而倍频则几乎始终依赖PLL/MMCM。
-
-* verilog 里定义多个变量比较麻烦，有没有定义数组的方式
-    wire cout0, cout1, cout2;
-
-    在 Verilog 中，有几种方式可以定义一组相关的信号，避免一个个声明：
-
-    ## 1. 使用 wire/reg 数组（向量）
-
-    ```verilog
-    wire [3:0] cout;   // cout[0], cout[1], cout[2], cout[3]
-    ```
-    注意这是**位向量**，`cout[0]` 是 1 bit。这其实就是最常用的方式，等价于声明了 4 根独立的 wire，只是打包在一起。
-
-    ```verilog
-    wire [2:0] cout;   // cout[0], cout[1], cout[2]
-    ```
-
-    ## 2. 多维数组（Verilog-2001 支持）
-
-    ```verilog
-    wire [7:0] cout [0:3];   // 4 个 8-bit 信号：cout[0]...cout[3]，每个是 8 bit
-    ```
-
-    ## 3. 用 generate 批量例化
-
-    如果每根 wire 接的是同一个模块的不同实例：
-
-    ```verilog
-    genvar i;
-    generate
-      for (i = 0; i < 3; i = i + 1) begin : gen_cout
-        wire cout;
-        // 例化子模块
-        my_module u (.cout(cout));
-      end
-    endgenerate
-    ```
-    这样每个 `cout` 在各自 generate block 里独立命名，互不冲突。
-
-    ## 4. 用 SystemVerilog（推荐）
-
-    ```verilog
-    wire cout [3];          // unpacked array
-    wire logic [3:0] cout;  // packed
-    ```
-
-    ## 实际建议
-
-    你原来写：
-    ```verilog
-    wire cout0, cout1, cout2;
-    ```
-    直接改成：
-    ```verilog
-    wire [2:0] cout;
-    // 使用 cout[0], cout[1], cout[2]
-    ```
-
-    这是最简洁、最标准的做法，综合后完全等价，只是代码更清爽。唯一要注意的是：**位向量不能跨模块端口单独传递**（端口只能传整个向量或单独 bit，这没问题），以及在 `always` 里赋值要用 `reg` 类型（或 SV 的 `logic`）。
-
-    * wire [2:0] cout; 这样的写法，会不会在综合时，优先使用并排线，而不是独立线？
-
-        不会。`wire [2:0] cout;` 这种写法在综合时**不会**被强制要求使用“并排线”或某种特殊的物理走线方式。它在功能上完全等价于三根独立的 1-bit wire，综合工具会根据实际的电路连接和时序需求来自由决定物理实现。
-
-        ### 为什么不会影响物理走线
-
-        1.  **语法本质是“分组”而非“物理捆绑”**：在 Verilog 中，向量（vector）的声明仅仅是为了在代码层面方便地用一个名字来操作一组相关的信号。它描述的是逻辑上的关系，而不是物理上的布局约束。
-        2.  **综合工具的视角**：综合工具在解析代码后，会将其转化为底层的逻辑门和连线。对于 `cout[2:0]`，工具看到的是三个独立的逻辑节点（net），它们之间除了被命名在同一个向量里之外，并没有任何强制性的物理关联。工具会根据你的逻辑设计（比如每个 bit 分别连接到哪里、时序要求如何）来决定是让它们靠在一起走线，还是为了布通率而将它们分开。
-        3.  **物理实现由后端决定**：真正的“并排走线”与否，是由布局布线（P&R）工具根据芯片或 FPGA 的物理资源、拥塞情况以及时序约束来决定的。RTL 代码里的向量声明本身并不包含“并排布局”的指令。
-
-        ### 唯一相关的特殊情况
-
-        虽然向量本身不强制物理并排，但综合工具可能会因为**逻辑功能的相似性**而做一些优化。例如，如果你用向量定义了一组结构完全相同的寄存器或选择器，一些高级综合工具（如 Design Compiler）可能会将它们推断为“多比特（Multibit）”库单元。这种库单元在物理上可能确实是紧密排列的，目的是为了共享面积、降低功耗和改善时钟偏移。但这属于工具自动推断的优化结果，而不是 `wire` 向量声明本身的强制要求，且主要针对寄存器或三态单元，而非纯组合逻辑的普通 `wire`。
-
-        所以，放心使用 `wire [2:0] cout;` 即可，它是最简洁且标准的写法，不会对你的物理设计施加额外的限制。
-
-* verilog 中，位宽是修饰`input / output`的，不是修饰变量的
-
-    ```verilog
-    input [31:0] in_1, in_2;  // OK, 可以一行定义多个变量
-    input [31:0] in_1, [15:0] in_2;  // Error, 位宽不是用来修饰变量的
-    input wire in_1, in_2;  // OK, input 和 wire 可以写在一起
-    input wire in_1, wire in_2;  // Error, 与位宽的情况类似，wire 不是用来修饰变量的
-    ```
-
-    ```verilog
-    input wire in_1, in_2;  // OK
-
-    input in_1, in_2;
-    wire in_1, in_2;  // OK, wire / reg 可以与 innput / output 写在不同行
-    ```
 
 * 既然 RCA 使用的是把 c_out 接到上一位的 c_in，那么理论上，如果都使用 wire 的话，是没有延迟的吧？还是说，一定需要一个 reg 寄存器来保存？
 
@@ -2488,221 +1772,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
         - **STA**：你声明**时钟周期**，工具验证组合路径能否在**一拍内**满足 setup。不能单独声明“几拍完成”。
         - **想多拍**：改 RTL 加流水线寄存器，而不是写约束。`set_multicycle_path` 只用于特定合法场景，不是给普通组合逻辑“放水”的工具。
 
-* 其他常用的任务
-
-    $bitstoreal, $rtoi, $setup, $finish, $skew, $hold,
-
-    $setuphold, $itor, $period, $time, $printtimescale,
-
-    $timefoemat, $realtime, $width, $realtobits, $recovery
-
-* 值变转储文件
-
-    值变转储文件（VCD）是一个 ascii 文件，它包含仿真时间、范围与信号的定义以及仿真运行过程中信号值的变化等信息。
-
-    转储信号：$dumpvars
-
-    选择 vcd 文件的名称：$dumpfile
-
-    选择转储过程的起点和终点：$dumpon, $dumpoff
-
-    选择生成检测点：$dumpall
-
-    ```verilog
-    // 指定 vcd 文件名，若不指定 vcd 文件，则由仿真器指定一默认文件名
-    initial
-        $dumpfile("myfile.dmp");  // 仿真信息转储到 myfile dmp 文件
-
-    // 转储模块中的信号
-    initial
-        $dumpvars;  // 没有指定变量范围，把设计中全部信号都转储
-    initial
-        $dumpvars(1, top);  // 转储模块实例 top 中的信号
-        // 1 表示层次的等级，只转储 top 下第一层信号。即转储 top 模块中的变量，而不转储 top 中调用模块中的变量
-
-    initial
-        $dumpvars(2, top.m1);  // 转储 top.m1 模块下两层的信号
-
-    initial
-        $dumpvars(0, top.m1);  // 0 表示转储 top.m1 模块下面各个层的所有信号
-
-    // 启动和停止转储过程
-    initial begin
-        $dumpon;
-        #100000 $dumpoff;  // 经过 100 000 个仿真时间单位后，停止转储过程
-    end
-
-    // 生成一个检查点，转储所有 vcd 变量的现行值
-    initial
-        $dumpall;
-    ```
-
-    $dumpfile 和 $dumpvars 任务通常在仿真开始时指定，$dumpon, $dumpoff 和 $dumpall 任务在仿真过程中控制转储过程。
-
-* 选通显示, strobing, $strobe
-
-    在同一时钟沿内，等其他赋值语句执行完毕后，再显示数据
-
-    ```verilog
-    always @(posedge clock)
-    begin
-        a = b;
-        c = d;
-    end
-
-    always @(posedge clock)
-        $stroke("displaying a = %b, c = %b", a, b);
-    ```
-
-    在这个例子中，如果使用 $display，那么 $display 可能在 a = b, c = d 之前执行。
-
-* 文件输出
-
-    * 打开文件
-
-        ```verilog
-        <file_handler> = $fopen("<file_name>");
-        ```
-
-        $fopen 返回一个多通道描述符（multichannel descriptor）的 32 位值
-
-        多通道描述符中只有一位被设置成 1。
-
-        标准输出的多通道描述符，其最低位被置成 1。标准输出也称为通道 0。标准输出默认是常开的。
-
-        $fopen 的每一次调用打开一个新的通道，并且每次设置新的一位，直到第 30 位。第31 位是保留位。
-
-        example:
-
-        ```verilog
-        // 多通道描述符
-        integer handle1, handle2, handle3;  // 整型数为 32 位
-        // 标准输出是打开的：descriptor = 32'h0000_0001
-        initial begin
-            handle1 = $fopen("file1.out");  // handle1 = 32'h0000_0002 (bit 1 set 1)
-            handle2 = $fopen("file2.out");  // handle2 = 32'h0000_0004 (bit 2 set 1)
-            handle3 = $fopen("file3.out");  // handle3 = 32'h0000_0008 (bit 3 set 1)
-        end
-        ```
-
-    * 写文件
-
-        ```verilog
-        $fdisplay(<file_descriptor>, p1, p2, ..., pn);
-        $fmonitor(<file_descriptor>, p1, p2, ..., pn);
-        $fwrite
-        $fstrobe
-        ```
-
-        * p1, p2, ..., pn 可以是变量、信号名或带引号的字符串
-
-        * 文件描述符是一个多通道描述符，它可以是一个文件句柄或者多个文件句柄按位的组合
-
-        example:
-
-        ```verilog
-        // 所有的句柄已经在前面定义
-        
-        integer desc1, desc2, desc3;
-        initial begin
-            desc1 = handle1 | 1;  // desc1 = 32'h0000_0003
-            $fdisplay(desc1, "display 1");  // 写到文件 file1.out 和标准输出 stdout
-
-            desc2 = handle2 | handle1;  // desc2 = 32'h0000_0006
-            $fdisplay(desc2, "display 2");  // 写到文件 file1.out 和 file2.out
-
-            desc3 = handle3;  // desc3 = 32'h0000_0008
-            $display(desc3, "display 3");
-        end
-        ```
-
-    * 关闭文件
-
-        ```verilog
-        $fclose(<文件描述符>);
-        ```
-
-    * %m 可以显示当前在哪个模块。不需要参数
-
-        ```verilog
-        module M;
-            initial
-                $display("displaying in %m");
-        endmodule
-        ```
-
-        ```verilog
-        module top;
-            M m1();
-            M m2();
-            M m3();
-        endmodule
-        ```
-
-        output:
-
-        ```
-        Displaying in top.m1
-        Displaying in top.m2
-        Displaying in top.m3
-        ```
-
-* 字符串输出的格式控制
-
-    * 使用 %0 可以使用最少的位数显示表达式的值
-
-        ```verilog
-        module printval
-            reg[11:0] rl;
-            initial begin
-                rl = 10;
-                $display("printing with maximum size=%d=%h, rl, rl");
-                $display("printing with minimum size=%0d=%0h", rl, rl);
-            end
-        endmodule
-        ```
-
-        output:
-
-        ```
-        Printing with maximum size=10=00a;
-        Printing with minimum size=10=a;
-        ```
-
-    * 如果输出中表达式的值包含 x 或 z，那么规则如下：
-
-        * 在输出格式为十进制的情况下
-
-            1. 如果表达式值的所有位均为不定值，则输出结果为小写的 x
-
-            2. 如果表达式值的所有位均为高阻值，则输出结果为小写的 z
-
-            3. 如果表达式值的部分位为不定值，则输出结果为大写的 X
-
-            4. 如果表达式值的部分位为高阻值，则输出结果为大写的 Z
-
-        * 在输出格式为十六进制和八进制的情况下
-
-            1. 每 4 位二进制数代表 1 位十六进制数, 每 3 位二进制数代表 1 位八进制数
-
-            2. 如果表达式值相对应的某进制数的所有位均为不定值，则该位进制数的输出的结果为小写的 x
-
-            3. 同理，如果所有位都是高阻值，则结果为小宝的 z
-
-            4. 部分为不定值，则为大写的 X
-
-            5. 部分为高阻值，则为大写的 Z
-
-        * 对于二进制，输出的第一位都为 0, 1, x, z
-
-        examples:
-
-        ```verilog
-        $display("%d", 1'bx);
-        $display("%h", 14'bx0_1010);
-        $display("%h %o", 12'b001x_xx10_1x01, 12'b001_xxx_101_x01);
-        ```
-
 * task 与 function 的不同
 
     1. 函数只能与主模块共用同一个仿真时间单位，而任务可以定义自己的仿真时间单位
@@ -2714,137 +1783,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
     4. 函数返回一个值，而任务不返回值
 
     函数的目的是通过返回一个值来响应输入信号的值，任务则可以支持多种目的，能计算多个结果值，这些结果值只能通过被调用的任务的输出或总线端口送出。
-
-* always or
-
-    由关键词 or 连接的多个事件名或者信号名组成的列表称为敏感列表。or 被用来表示这种关系，或者使用 , 来代替。
-
-    1. example 1:
-
-        有异步复位的电平敏感锁存器。
-
-        ```verilog
-        always @ (reset or clock or d)
-        begin
-            if (reset)  // 若 reset 信号为高，把 q 置零
-                q = 1'b0;
-            else if (clock)  // 若 clock 信号为高，锁存输入信号 d
-                q = d;
-        end
-        ```
-
-    2. example 2:
-
-        使用逗号的敏感列表，等价于 or
-
-        ```verilog
-        always @ (reset, clock, d)
-        begin
-            if (reset)
-                q = 1'b0;
-            else if (clock)
-                q = d;
-        end
-        ```
-
-        用 reset 异步下降沿复位，clock 正跳变沿触发的 D 寄存器。
-
-        ```verilog
-        always @ (posedge clk, negedge reset)
-        if (!reset)
-            q <= 0;
-        else
-            q <=d;
-        ```
-
-    * `always @#`, `always @(*)` 表示对其后面语句块中所有输入变量的变化都是敏感的
-
-        ```verilog
-        always @ (a or b or c or d or e or f or g or h or p or m)
-        begin
-            out1 = a ? b + c : d + e;
-            out2 = f ? g + h : p + m;
-        end
-
-
-        always @ (*)
-        begin
-            out1 = a ? b + c : d + e;
-            out2 = f ? g + h : p + m;
-        end
-        ```
-
-    * 电平敏感时序控制
-
-        后面的语句和语句块需要等待某个条件为真才能执行。
-
-        ```verilog
-        always
-            wait (count_enable)  # 20 count = count + 1;
-        ```
-
-        若`count_enable`为 0，则不执行后面的语句。否则在 20 个时间单位后执行`count = count + 1;`。如果`count_enable`始终为 1，那么`count`每过 20 个时间单位加 1
-
-* 结构说明语句
-
-    一个模块中可以有多个 initial 和 always 块。每个 initial 和 always 语句在仿真的一开始同时立即开始执行。
-
-    * initial
-
-        ```verilog
-        initial
-        begin
-            statement_1;
-            statement_2;
-            ...
-            statement_n;
-        end
-        ```
-
-        initial 语句不占用仿真时间，即在 0 ns 内，完成初始化工作。
-
-        example:
-
-        ```verilog
-        initial
-        begin
-            inputs = 'b000000;  // 初始时刻为 0
-            # 10 inputs = 'b011001;
-            # 10 inputs = 'b011011;
-            # 10 inputs = 'b011000;
-            # 10 inputs = 'b001000;
-        end
-        ```
-
-    * always
-
-        ```verilog
-        always  # half_period areg = ~areg;
-        ```
-
-        生成一个周期为 peroid (= 2 * half_period) 的无限延续的信号波形。常用这种方法来描述时钟信号，并作为激励信号来测试所设计的电路。
-
-        ```verilog
-        reg[7:0] counter;
-        reg tick;
-        always @(posedge areg)
-        begin
-            tick = ~tick;
-            counter = counter + 1;
-        end
-        ```
-
-        ```verilog
-        always @(posedge clock or posedge reset)
-        begin
-            ...
-        end
-
-        always @(a or b or c)  // 电平触发，只要 a, b, c 发生变化，就执行 always 块
-        begin
-            ...
-        end
-        ```
 
 * examples
 
@@ -2931,183 +1869,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
     对于你之前看到的代码，将 `adder_cla # ( N )` 改为 **`adder_cla # (.N(N))`** 会是更稳健的工程实践。它能明确表达你的意图，并且在未来维护时更不容易出错。
 
-* 条件生成语句
-
-    * example: 根据条件生成参数化乘法器
-
-        ```verilog
-        module multiplier (product, a0, a1);
-        parameter a0_width = 8;
-        parameter a1_width = 8;
-
-        localparam product_width = a0_width + a1_width;
-
-        output[product_width - 1 : 0] product;
-        input[a0_width - 1 : 0] a0;
-        input[a1_width - 1 : 0] a1;
-
-        generate
-            if (a0_width < 8 || a1_width < 8)
-                cal_multiplier  # (a0_width, a1_width) m0 (product, a0, a1);
-            else
-                tree_multiplier  # (a0_width, a1_width) m0 (product, a0, a1);
-        endgenerate
-        endmodule
-        ```
-
-    * 使用 case 生成语句实现 N 位加法器
-
-        ```verilog
-        module adder(co, sum, a0, a1, ci);
-        parameter N = 4;
-
-        output[N-1:0] sum;
-        output co;
-        input[N-1:0] a0, a1;
-        input ci;
-
-        generate
-            case(N)
-                1: adder_1bit adder1(co, sum, a0, a1, ci);  // 1 位加法器
-                2: adder_2bit adder2(co, sum, a0, a1, ci);  // 2 位加法器
-                default: adder_cla  # ( N ) adder3(co, sum, a0, a1, ci);  // 默认选用位宽为 N 的超前进位加法器
-            endcase
-        endgenerate
-        endmodule
-        ```
-
-* 生成块
-
-    1. example: 生成两条 N 位总结变量进行按位异或
-
-        ```verilog
-        module bitwise_xor(out, i0, i1);
-        parameter N = 32;
-
-        output [N-1:0] out;
-        input [N-1:0] i0, i1;
-
-        // 临时变量，只能用于生成块
-        genvar j;
-
-        // 生成许多门级模块
-        generate
-            for (j = 0; j < N; j = j + 1)
-            begin: xor_loop
-                xor gl (out[j], i0[j], i1[j]);
-            end
-        endgenerate
-        ```
-
-        注：
-
-        1. 本质是等价于实现：
-
-            `assign out = i0 ^ i1;`
-
-        2. 如果需要访问具体的异或门实例，可以这样：`xor_loop[j].gl`
-
-        3. always 等价实现
-
-            ```verilog
-            reg[N-1:0] out;
-            generate
-                for (j = 0; j < N; j = j + 1)
-                begin: bit
-                    always @ (i0[j] or i1[j])
-                        out[j] = i0[j] ^ i1[j];
-                end
-            endgenerate
-            ```
-
-    2. example 2: 脉动加法器
-
-        ```verilog
-        module ripple_adder(co, sum, a0, a1, ci);
-        parameter N = 4;
-
-        output[N-1:0] sum;
-        output co;
-        input[N-1:0] a0, a1;
-        input ci;
-
-        wire[N-1:0] carry;
-        assign carry[0] = ci;
-
-        genvar i;
-
-        generate
-            for (i = 0; i < N; i = i + 1) begin : r_loop
-                wire t1, t2, t3;
-                xor g1 (t1, a0[i], a1[i]);
-                xor g2 (sum[i], t1, carry[i]);
-                and g3 (t2, a0[i], a1[i]);
-                and g4 (t3, t1, carry[i]);
-                or g5 (carry[i+1], t2, t3);
-            end
-        endgenerate
-
-        assign co = carry[N];
-        endmodule
-        ```
-
-* 命令块 named block
-
-    特点：
-
-    1. 命令块可以声明局部变量
-
-    2. 命名块是设计层次的一部分，命名块中声明的变量可以通过层次名引用进行访问
-
-    3. 命令块可以被禁用，例如停止其执行
-
-    example:
-
-    1. 命名块的层次名引用
-
-        ```verilog
-        module top;
-        initial
-        begin: block1
-            integer i;  // 静态局部变量，top.block1.i
-            ...
-        end
-
-        initial
-        fork: block2
-            reg i;  // top.block2.i
-            ...
-        join
-        ```
-
-    2. disable 中止命名块执行
-
-        和 C 语言的 break 比较像。
-
-        example:
-
-        ```verilog
-        reg [15:0] flag;
-        integer i;
-
-        initial
-        begin
-            flag = 16'b0010_0000_0000_0000;
-            i = 0;
-            begin: block1
-                while (i < 16)
-                begin
-                    if (flag[i])
-                    begin
-                        $display("encountered a true bit at element number %d", i);
-                        disable block1;  // 发现 1 后，提前中止
-                    end
-                    i = i + 1;
-                end
-            end
-        end
-        ```
-
 * 在 always 块内，如果 if / case 下某个变量没有赋值，那么这个变量将保持原值。此时会生成一个锁存器。
 
     case 语句中缺少 default 也通常会生成锁存器。
@@ -3135,102 +1896,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
     endmodule
     ```
 
-* initial 语句
-
-    * example 1
-
-        使用 begin ... end ...，无延迟顺序执行。
-
-        ```verilog
-        reg x, y;
-        reg [1:0] z, w;
-
-        initial
-        begin
-            x = 1'b0;
-            y = 1'b1;
-            z = {x, y};
-            w = {y, x};
-        end
-        ```
-
-    * example 2
-
-        使用 begin ... end ...，带延迟顺序执行
-
-        ```verilog
-        reg x, y;
-        reg [1:0] z, w;
-        initial
-        begin
-            x = 1'b0;
-            # 5 y = 1'b1;
-            # 10 z = {x, y};
-            # 20 w = {y, z};
-        end
-        ```
-
-    * example 3
-    
-        使用 fork ... join ...，带延迟并行执行。
-
-        ```verilog
-        reg x, y;
-        reg [1:0] z, w;
-
-        initial
-        fork
-            x = 1'b0;
-            # 5 y = 1'b1;
-            # 10 z = {x, y};
-            # 20 w = {y, x};
-        join
-        ```
-
-* 所以说，如果没有时钟，就没法用 gtkwave 了吧？
-
-    不是的，**没有时钟照样可以用 GTKWave 看波形**，这是个常见的误解。GTKWave 只是打开 VCD 文件、按时间轴画信号变化的工具，它不关心"有没有时钟"，只关心 VCD 里有没有记录信号值随时间的变化。
-
-    ### 组合逻辑为什么也能有波形
-
-    关键在于：**波形的时间轴由你在 C++ 测试台里传给 `dump()` 的时间戳决定，而不是由时钟决定**。哪怕模块里完全没有 `clk`，你只要在每次给输入、调用 `eval()` 之后调用 `tfp->dump(sim_time++)`，VCD 里就会记录下每个时刻的 `a`、`b`、`y` 值，GTKWave 打开后就能画出阶梯状跳变。
-
-    回看你上一轮的异或测试台，它其实**已经能出波形**了——只要编译时加了 `--trace`、代码里调用了 `tfp->dump()`，`xor_gate.vcd` 就会被生成，`gtkwave xor_gate.vcd` 就能看到 `a`、`b`、`y` 在 4 个时间步上的跳变。整个过程没有任何时钟信号参与。
-
-    ### 组合逻辑波形和时序逻辑波形的区别
-
-    | | 时序逻辑（带时钟） | 组合逻辑（无时钟） |
-    |---|---|---|
-    | 时间轴的"节拍" | 由你手动翻转 `clk` 推动 | 由你给输入、递增 `sim_time` 推动 |
-    | 波形上看到什么 | 时钟边沿 + 沿后输出更新 | 每次输入变化后输出立即跳变 |
-    | `sim_time` 的物理意义 | 通常对应半个/一个时钟周期 | 只是一个递增的序号，没有真实时间含义 |
-
-    所以组合逻辑的波形时间轴往往看起来"很抽象"——比如 0、1、2、3 四个时刻分别对应四种输入组合，GTKWave 里横轴单位是仿真时间步，不是纳秒。但这不影响你看清"输入变了，输出跟着变"的因果关系。
-
-    ### 一个容易混淆的点
-
-    有人觉得"没有时钟就没法看波形"，可能是因为在真实硬件或某些仿真器里，波形采样是按时钟边沿触发的。但 Verilator + VCD 的机制是**事件驱动的记录**：`dump()` 被调用一次，就记一帧当前所有信号值。你什么时候调 `dump()` 完全由 C++ 代码决定，跟设计里有没有时钟无关。
-
-    ### 想让组合逻辑波形更"像样"的小技巧
-
-    如果你希望波形横轴看起来更像真实时间，可以在每次输入变化后多 `dump()` 几步、或者让 `sim_time` 跳跃式递增，制造出"输入保持一段时间再变"的效果。例如：
-
-    ```cpp
-    // 每种输入组合保持 10 个时间单位
-    for (int i = 0; i < 4; i++) {
-        top->a = inputs[i][0];
-        top->b = inputs[i][1];
-        top->eval();
-        for (int t = 0; t < 10; t++) {
-            tfp->dump(sim_time++);
-        }
-    }
-    ```
-
-    这样 GTKWave 里每个输入组合会占一段宽度，跳变位置更清晰。但这纯粹是显示上的处理，组合逻辑本身并不需要"保持时间"才能正确工作。
-
-    总结一句：**波形记录和时钟无关，只和 `dump()` 调用有关**。没有时钟的组合逻辑，只要测试台里调了 `dump()`，GTKWave 就能看。
-
 * 三位加法器
 
     ```verilog
@@ -3239,7 +1904,9 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
         input cin;
         output count;
         output [2:0] sum;
+
         assign {count, sum} = a + b + cin;
+
     endmodule
     ```
 
@@ -3400,11 +2067,11 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
         1. # 和 1 之间有没有空格？
 
-* 将行为描述或逻辑表达式描述的 verilog 代码转换为模块描述的 verilog 的过程叫综合（synthesis）
+* 逻辑网表： edif 文件
 
-* always @(sl or a or b)
+## topics
 
-    表示只要 sl 或 a 或 b，其中有一个变化时，就执行下面的语句。
+### 常见基本概念与术语
 
 * 电路的几种级别的抽象
 
@@ -3430,8 +2097,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
     其中，系统级、算法级和 RTL 级属于行为级，门级属于结构级。
 
-* 逻辑网表：edif 文件
-
 * 自顶向下的设计（Top_Down 设计）
 
     从系统级开始，把系统划分为基本单元，然后再把每个基本单元划分为下一层次的基本单元，一起这样做下去，直到可以直接用 EDA 元件库中的基本元件来实现为止。
@@ -3442,145 +2107,166 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
 * 硬核（hard core）: 把在某一种专用集成电路工艺的（asic）器件上实现的、经验证是正确的、总门数在 5000 门以上的电路结构版图掩膜称为硬核
 
-* 简述二进制加法器的设计思路与 verilog 代码实现
+### routines
 
-    **二进制加法器设计思路**
+* 使 led 闪烁的一份 verilog 代码
 
-    1. 半加器（Half Adder）
+    `top.v`:
 
-        - 两个 1 位二进制数相加
-        - 输出：和(S)与进位(C)
-        - 逻辑表达式：
-          - S = A ⊕ B  // 异或
-          - C = A & B
+    ```verilog
+    module top(
+        input clk,
+        input rst_n,
+        output reg led
+    );
+        always @(posedge clk or negedge rst_n) begin
+            if (!rst_n) begin
+                led <= 1'b0;
+            end
+            else begin
+                led <= ~led;
+            end
+        end
+    endmodule
+    ```
 
-    2. 全加器（Full Adder）
+    `sim_main.cpp`:
 
-        - 三个 1 位二进制数相加（两个加数 + 进位输入）
-        - 输出：和 (S) 与进位输出 (Cout)
-        - 逻辑表达式：
-          - S = A ⊕  B ⊕ Cin
-          - Cout = (A & B) | (A & Cin) | (B & Cin)
+    ```cpp
+    #include "verilatedos.h"
+    #include <verilated.h>
+    #include <verilated_vcd_c.h>
+    #include <Vtop.h>
+    #include <stdio.h>
 
-    3. 多位加法器设计方法
+    int main(int argc, const char **argv) {
+        Verilated::commandArgs(argc, argv);
+        Verilated::traceEverOn(true);
 
-        - 行波进位加法器：全加器级联，低位进位连接到高位进位输入
-        - 超前进位加法器：并行计算进位，减少延迟
+        Vtop *top = new Vtop;
+        vluint64_t sim_time = 0;
+        VerilatedVcdC *tfp = new VerilatedVcdC;
+        top->trace(tfp, 99);
+        tfp->open("led_blink.vcd");
+        
+        top->clk = 0;
+        top->rst_n = 0;
+        // 保持复位一段时间
+        for (int i = 0; i < 5; i++) {
+            top->clk = !top->clk;
+            top->eval();
+            sim_time += 1;
+            tfp->dump(sim_time);
+        }
+        top->rst_n = 1;  // 释放复位
 
-    **Verilog代码实现**
+        for (int i = 0; i < 10; ++i) {
+            top->clk = !top->clk;
+            top->eval();
+            sim_time += 1;
+            tfp->dump(sim_time);
+            printf("clk = %d, led = %d\n", top->clk, top->led);
+        }
 
-    1. 半加器
+        tfp->close();
+        delete tfp;
+        tfp = nullptr;
+        top->final();
+        delete top;
+        return 0;
+    }
+    ```
 
-        ```verilog
-        module half_adder (
-            input  a,      // 加数1
-            input  b,      // 加数2
-            output s,      // 和
-            output c       // 进位
-        );
+    `Makefile`:
 
-            assign s = a ^ b;  // 异或得到和
-            assign c = a & b;  // 与得到进位
+    ```makefile
+    default:
+        verilator --cc --exe --build --trace sim_main.cpp top.v
 
-        endmodule
+    clean:
+        cd obj_dir && rm *
+    ```
+
+    注：
+
+    1. 这个项目加入了 duMp 波形的功能，
+
+        必要的代码：
+
+        ```cpp
+        #include <verilated_vcd_c.h>
+        ...
+        Verilated::traceEverOn(true);
+        ...
+
+        vluint64_t sim_time = 0;
+        VerilatedVcdC *tfp = new VerilatedVcdC;
+        top->trace(tfp, 99);
+        tfp->open("led_blink.vcd");
+        ...
+        sim_time += 1;
+        tfp->dump(sim_time);
+        ...
+        tfp->close();
+        delete tfp;`
         ```
 
-    2. 全加器
+        makefile 中需要加`--trace`:
 
-        ```verilog
-        module full_adder (
-            input  a,      // 加数1
-            input  b,      // 加数2
-            input  cin,    // 进位输入
-            output s,      // 和
-            output cout    // 进位输出
-        );
-
-            assign s = a ^ b ^ cin;
-            assign cout = (a & b) | (a & cin) | (b & cin);
-
-        endmodule
+        ```makefile
+        verilator --cc --exe --build --trace sim_main.cpp top.v
         ```
 
-    3. 4位行波进位加法器
+    2. verilog 代码中 initial 模块不可综合，必须使用复位信号进行赋初值。
 
-        ```verilog
-        module adder_4bit_ripple (
-            input  [3:0] a,      // 4位加数1
-            input  [3:0] b,      // 4位加数2
-            input  cin,          // 进位输入
-            output [3:0] s,      // 4位和
-            output cout          // 进位输出
-        );
 
-            wire c1, c2, c3;         // 内部进位信号
+### 乘法器
 
-            // 实例化4个全加器
-            full_adder fa0 (.a(a[0]), .b(b[0]), .cin(cin),   .s(s[0]), .cout(c1));
-            full_adder fa1 (.a(a[1]), .b(b[1]), .cin(c1),    .s(s[1]), .cout(c2));
-            full_adder fa2 (.a(a[2]), .b(b[2]), .cin(c2),    .s(s[2]), .cout(c3));
-            full_adder fa3 (.a(a[3]), .b(b[3]), .cin(c3),    .s(s[3]), .cout(cout));
+* 乘法器
 
-        endmodule
-        ```
+    设两个 n 位二进制正数 X 和 Y，即
 
-    4. 4 位超前进位加法器
+    $$X: X_{n-1} \cdots X_1 X_0$$
 
-        ```verilog
-        module adder_4bit_lookahead (
-            input  [3:0] a,
-            input  [3:0] b,
-            input  cin,
-            output [3:0] s,
-            output cout
-        );
+    $$Y: Y_{n-1} \cdots Y_1 Y_0$$
 
-            wire [3:0] g, p;        // 生成信号和传播信号
-            wire [4:0] c;           // 进位信号
+    则$X$和$Y$的乘积$Z$有 2n 位，并且式中的$Y_i X$称为部分积，记为$P_i$。显然，两个一位二进制数相乘遵循如下规则：
 
-            assign c[0] = cin;
+    $$0 \times 0 = 0; \quad 0 \times 1 = 0; \quad 1 \times 0 = 0; \quad 1 \times 1 = 1$$
 
-            // 计算生成信号和传播信号
-            assign g = a & b;       // 生成信号：当a和b都为1时产生进位
-            assign p = a ^ b;       // 传播信号：当a或b为1时传播进位
+    因此$Y_i X_j$可用一个与门实现，记$P_{ij} = Y_i X_j$。
 
-            // 超前进位逻辑
-            assign c[1] = g[0] | (p[0] & c[0]);
-            assign c[2] = g[1] | (p[1] & g[0]) | (p[1] & p[0] & c[0]);
-            assign c[3] = g[2] | (p[2] & g[1]) | (p[2] & p[1] & g[0]) | (p[2] & p[1] & p[0] & c[0]);
-            assign c[4] = g[3] | (p[3] & g[2]) | (p[3] & p[2] & g[1]) | (p[3] & p[2] & p[1] & g[0]) | (p[3] & p[2] & p[1] & p[0] & c[0]);
+    ![](pics/pic_5.png)
 
-            // 计算和
-            assign s = p ^ c[3:0];
+### verilog 仿真器
 
-            assign cout = c[4];
+* 什么仿真器可以仿真 verilog 写的 testbench
 
-        endmodule
-        ```
+    可以仿真 Verilog Testbench 的工具很多，主要分为**开源免费**和**商业/厂商自带**两大类。选择哪一款，通常取决于你的项目规模、对速度的要求，以及是否已经安装了特定的开发环境。
 
-    5. 使用Verilog运算符的简单实现
+    ### 开源仿真器
 
-        ```verilog
-        module adder_simple (
-            input  [3:0] a,
-            input  [3:0] b,
-            input  cin,
-            output [3:0] s,
-            output cout
-        );
+    如果你追求轻量、免费，或者是在 Linux 环境下工作，开源工具是很好的选择。
 
-        assign {cout, s} = a + b + cin;
+    *   **Icarus Verilog (iverilog)**：这是最经典、使用最广泛的开源事件驱动仿真器之一。它对 Verilog 标准的支持很好，轻量且易于安装，非常适合用来跑功能性的 Testbench（支持 `initial` 块、延时等不可综合语法）。很多在线平台（如 EDA Playground）的后端也是用它。
+    *   **Verilator**：如果你追求极致的仿真速度，Verilator 是首选。它不像传统仿真器那样解释执行，而是将 Verilog/SystemVerilog 代码**编译成 C++ 或 SystemC** 模型来运行，速度极快。但需要注意，它主要针对**可综合**代码，对 `initial` 块、延时（`#`）等 Testbench 中常用的非综合语法的支持有限，有时需要你编写 C++ 测试台来配合。
+    *   **其他**：NVC 近期也加入了对 Verilog 的实验性支持，并且是少数尝试支持混合语言（VHDL+Verilog）仿真的开源工具之一。
 
-        endmodule
-        ```
+    ### 商业/厂商自带仿真器
 
-    总结
+    如果你在使用特定厂商的 FPGA，或者在企业环境中，通常会有更完善、支持更全面的商业工具。
 
-    - **行波进位加法器**：结构简单，但延迟较大（随位数增加而增加）
-    - **超前进位加法器**：并行计算进位，速度快但硬件复杂度高
-    - **实际应用**：可根据需求选择合适的设计，或使用Verilog内置的"+"运算符
+    *   **Vivado Simulator (xsim)**：如果你使用 AMD (Xilinx) 的 FPGA，Vivado 自带的仿真器是免费且无需额外授权的。它支持 Verilog/SystemVerilog/VHDL，功能齐全，能很好地仿真包含 `initial` 块和延时的 Testbench，适合 FPGA 开发者。
+    *   **ModelSim / QuestaSim**：这是业界非常流行的仿真工具（现属于 Siemens EDA），功能强大，调试界面友好。很多高校和企业都在使用，几乎支持所有 Verilog/SystemVerilog 语法。
+    *   **VCS / Xcelium**：这是 Synopsys 和 Cadence 的高端仿真器，通常用于大规模 ASIC 验证。Vivado 也支持调用它们进行联合仿真。
 
-## topics
+    ### 如何选择？
+
+    *   **如果你只是想快速验证一个简单的小模块**：直接用 **Icarus Verilog**，安装方便，语法支持全。
+    *   **如果你在开发大型设计，且 Testbench 也是可综合风格或愿意用 C++ 写激励**：考虑 **Verilator**，速度优势明显。
+    *   **如果你在用 AMD FPGA 做项目**：直接用 **Vivado Simulator** 即可，环境集成好，省事。
+    *   **如果你在学校或公司，已经有 **ModelSim** 授权**：用它体验通常最好，波形查看和调试功能很成熟。
+
 
 ### 行为级描述与门级描述
 
@@ -4149,6 +2835,663 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
     这样既保证了复位信号在本时钟域内是同步的，又通过异步置位路径实现了复位的快速响应。
 
 ### RTL 与综合
+
+* 将行为描述或逻辑表达式描述的 verilog 代码转换为模块描述的 verilog 的过程叫综合（synthesis）
+
+* 用门级和 rtl 级抽象描述的 verilog hdl 模块可以用综合器自动转换成标准的逻辑网表（即 edif 文件或电子设计接口文件）
+
+    门级 verilog 语言又称为 verilog 网表（verilog netlist）
+
+* 这种代码会被综合成超前进位加法器，还是行波加法器？
+
+    ```verilog
+    module add_4(X, Y, sum, C);
+        input [3:0] X, Y;
+        output [3:0] sum;
+        output C;
+
+        assign {C, Sum} = X + Y;
+    endmodule
+    ```
+
+    这段代码会被综合成什么类型的加法器，**并没有一个固定的标准答案**，它完全取决于你使用的综合工具以及目标器件（FPGA 或 ASIC）。
+
+    不过，在常见的 FPGA 设计流程中，它大概率会被综合成**基于专用进位链的行波进位加法器（Ripple-Carry Adder, RCA）**，或者直接映射到 DSP 硬核中。
+
+    ### 🔍 为什么答案不唯一？
+
+    综合工具的工作是将你的行为级描述（`X + Y`）映射到目标器件最有效的物理资源上。不同工具和器件的策略不同：
+
+    *   **在 FPGA 上（如 Xilinx/Altera）**：FPGA 内部有专门的、高度优化的**进位链（Carry Chain）** 硬件。当综合工具（如 Vivado 或 Quartus）看到 `+` 运算符时，通常会识别出这是一个加法操作，并将其映射到这些专用进位链上。这种实现结构上虽然是“行波”式的，但因为是专用硬件，速度比用通用逻辑搭出来的行波加法器快得多。此外，根据位宽和上下文，工具也可能将其推断为 DSP 硬核（如 Xilinx 的 DSP48）的一部分。
+    *   **在 ASIC 上**：综合工具（如 Design Compiler）会根据你的时序约束和工艺库来优化。它可能会选择行波进位、超前进位（CLA）或并行前缀加法器，具体取决于哪种结构在满足时序的前提下面积最小。
+    *   **特定工具的行为**：有些工具或流程允许你进行控制。例如，开源工具 Yosys 在某些版本或配置下，可能会将剩余的加法器实现为 **Brent-Kung 超前进位加法器**。而在一些 OpenLane 流程中，甚至可以通过设置 `SYNTH_ADDER_TYPE` 变量来强制指定使用行波（RCA）或选择进位（CSA）加法器。
+
+    ### 💡 建议
+
+    你不需要（也很难）手动去“编写”一个特定的加法器结构（比如显式地写出 CLA 的逻辑门）。使用 `+` 运算符是**最推荐**的做法，因为它向工具清晰地表达了“加法”的意图，让工具能利用目标器件最优的底层资源。
+
+    如果你确实关心最终实现的性能（速度/面积），最可靠的方法是：
+    1.  编写包含 `+` 运算符的代码。
+    2.  运行综合工具。
+    3.  **查看综合报告或网表**，确认工具实际推断出了什么结构（例如，是否使用了进位链、DSP 或特定的逻辑单元）。
+    4.  如果不满足时序，再考虑调整代码或添加时序约束。
+
+    * 什么是进位链（Carry Chain） 硬件？
+
+        进位链（Carry Chain）是 FPGA 内部一种**专用的硬件连线与逻辑资源**，专门用于在相邻的逻辑单元之间快速传递进位信号。它的核心价值在于**绕过了通用的可编程互连网络**，从而极大地降低了进位传播的延迟。
+
+        ### 🧱 它是什么，长什么样？
+
+        在 FPGA 内部（以 Xilinx 7 系列为例），进位链通常体现为 `CARRY4` 这样的硬核原语，它和查找表（LUT）、触发器（FF）一起被封装在可配置逻辑块（CLB）的 Slice 里。
+
+        你可以把它理解成一条专门走“进位”信号的**高速直达通道**。当你在代码里写 `X + Y` 时，综合工具会尽量利用这条通道来构建加法器。
+
+        ### ⚙️ 它是怎么工作的？
+
+        它的工作原理巧妙地利用了 LUT 和专用多路选择器（MUX）的配合，核心逻辑基于两个信号：
+        *   **传播（Propagate）**：由 LUT 计算出 `S = A ^ B`。
+        *   **生成（Generate）**：由 LUT 计算出 `D = A`（或 B）。
+
+        进位链内部的专用 MUX 会根据 `S` 的值快速决定是“传递”上一级的进位，还是“生成”本地的新进位。由于这个选择路径是硬连线的，延迟极短且固定（在 7 系列 FPGA 中，单级延迟可低至约 **25ps ~ 53ps**）。
+
+        ### 💡 它为什么重要？
+
+        *   **速度极快**：对于加法器这种进位需要逐位传递的运算，走通用布线会非常慢。进位链让几十位甚至上百位的加法也能保持较好的时序性能。
+        *   **节省通用资源**：如果不用进位链，实现一个加法器需要消耗大量的 LUT 和布线资源。利用进位链，逻辑可以非常紧凑地映射到专用硬件上。
+        *   **应用广泛**：除了做加法器/计数器，工程师还会利用它固定的微小延迟来构建**时间数字转换器（TDC）**，用于高精度的时间测量（如测量信号在芯片内的传播时间）。
+
+        这也解释了为什么你之前那段 `X + Y` 的代码，在 FPGA 上综合后，大概率会被映射到这种结构上——因为这是工具利用芯片物理特性实现加法的最优解。
+
+    * 所以进位链本质也是超前进位？
+
+        不是的，这个理解需要纠正一下。**进位链本质上更接近行波进位（Ripple-Carry），而不是超前进位（Lookahead Carry）。**
+
+        ### 🔍 关键区别
+
+        **行波进位（Ripple-Carry）** 的核心特点是：进位信号**逐级串行传递**。第 N 位的进位必须等第 N-1 位的进位算出来之后才能确定，延迟随位宽线性增长。
+
+        **超前进位（Lookahead Carry）** 的核心特点是：通过额外的逻辑**并行地**提前计算出每一位的进位，打破串行依赖，延迟随位宽呈对数增长。
+
+        ### 🧱 进位链的真实结构
+
+        回到 FPGA 的进位链（如 Xilinx 的 `CARRY4`），它的工作方式是：
+
+        - 每一级进位链根据本级的 `Propagate`（`S = A ^ B`）信号，**选择**是传递上一级的进位，还是生成本地的新进位。
+        - 这个选择是通过一个**专用的多路选择器（MUX）** 完成的，进位仍然是**一级一级串行往下传**的。
+
+        也就是说，进位链的拓扑结构是**串行的行波链**，只不过它把“与门/或门”的通用逻辑换成了**硬连线的专用 MUX**，并且走的是**专用短连线**而非通用可编程互连，所以每一级的延迟极小且固定。
+
+        ### 💡 那它为什么快？
+
+        进位链快的原因**不是**因为它像超前进位那样并行计算，而是因为：
+
+        1. **专用硬件**：MUX 是硬核，不是用 LUT 搭的。
+        2. **专用布线**：进位信号走的是 Slice 内部的直连线路，不经过通用互连矩阵。
+        3. **固定微小延迟**：每级延迟约几十皮秒，远小于通用布线的延迟。
+
+        所以它本质上是一条**被硬件加速了的行波进位链**。位宽很大时，它的延迟仍然是线性增长的（只是斜率很小），而真正的超前进位加法器延迟是对数增长的。
+
+        ### 📌 一句话总结
+
+        > 进位链 = **行波结构 + 专用硬件加速**，不是超前进位。它用“串行但极快”的方式实现了加法，而不是用“并行提前计算”的方式。
+
+* 这两种写法有什么区别，综合出来的结果一样吗
+
+    ```verilog
+    // 写法一
+	wire g, p;
+    assign g = a & b;
+    assign p = a ^ b;
+    assign s = p ^ c_in;
+    assign c_out = g | (p & c_in);
+    
+
+    // 写法二
+    reg g, p;
+    always @(a, b, c_in) begin
+        g = a & b;
+        p = a ^ b;
+        s = p ^ c_in;
+        c_out = g | (p & c_in);
+    end
+    ```
+
+    这两种写法在**综合成实际硬件电路后，结果通常是一样的**。它们描述的是同一个全加器逻辑，最终都会映射为相同的组合逻辑门电路。
+
+    不过，它们在**代码语义、仿真行为以及编码规范性**上存在区别。
+
+    **主要区别**
+
+    1.  **数据类型与赋值方式不同**
+
+        *   **写法一**：使用 `assign` 连续赋值语句。被赋值的信号必须声明为 `wire` 类型。`assign` 语句在模块中并发执行，任何右侧操作数变化都会立即重新计算并更新左侧线网。
+
+        *   **写法二**：使用 `always` 过程块。被赋值的信号必须声明为 `reg` 类型（尽管综合后不一定是寄存器）。块内的语句按顺序执行，`=` 是阻塞赋值，意味着下一条语句会使用上一条语句更新后的值。
+
+    2.  **敏感列表的潜在风险**
+
+        *   **写法一**：没有敏感列表的概念，逻辑关系是持续的，因此不存在遗漏信号的风险。
+
+        *   **写法二**：使用了 `always @(a, b, c_in)`。虽然在这个简单的全加器例子中，列表包含了所有输入，是正确的。但如果在更复杂的组合逻辑中遗漏了某个输入信号（例如内部产生的中间变量），仿真结果会出错，尽管综合工具可能仍会综合出正确电路，导致**仿真与硬件行为不一致**的风险。现代编码规范更推荐使用 `always @(*)` 或 `always_comb` 来避免这种错误。
+
+    3.  **编码风格与推荐用法**
+
+        *   **写法一**：属于数据流建模，代码简洁，是描述简单组合逻辑（如这些布尔方程）最直接、最不易出错的方式。
+
+        *   **写法二**：属于行为级建模。虽然用 `always` 块写组合逻辑完全可以，但通常建议仅在需要描述较复杂的条件分支（如 `if-else`、`case`）时使用。对于纯粹的布尔等式，使用 `assign` 更符合惯例。
+
+    **仿真上的细微差别**
+
+    在仿真器中，`assign` 和 `always` 块触发更新的时刻可能有极细微的调度差异，但在功能正确的代码下，最终稳定后的逻辑值是一致的。真正导致仿真结果不同的是**写法二中的敏感列表是否完整**，以及**是否误用了非阻塞赋值（`<=`）**。在组合逻辑的 `always` 块中如果误用 `<=`，会因读取旧值而导致错误的仿真结果（尽管某些情况下综合工具仍可能综合出正确电路，但这属于不良代码）。
+
+    ---
+
+    **总结**：为了代码的健壮性和可读性，对于你给出的这个全加器逻辑，**推荐使用写法一（`assign`）**。如果一定要用 `always` 块，请确保使用 `always @(*)` 和阻塞赋值 `=`。
+
+    注：
+
+    1. 自己手动用 yosys 试了下，综合出来的网表确实一模一样
+
+    2. 尝试把 always 里的一些敏感信号删去，yosys 综合出来的仍是一模一样。下面是 ai 的分析：
+
+        用本机 Yosys 0.71+230，显式把 carry_lookahead_adder_1_bit 设为综合顶层，分别启用 第 23、24 行 (top.v:23)。去掉源码位置属性后，两个网表逐字一致：都是 3 个 NAND、2 个 XOR，没有锁存器。
+
+        原因是敏感列表在 RTL 仿真和这里的综合中作用不同。 Yosys 前端把这两个 always 都当作纯组合逻辑处理。虽然第 23 行的 @(a, b) 漏了 c_in，但 c_in 仍然参与 s 和 c_out 的计算，所以综合出的门电路仍然接了 c_in。两次综合日志都打印了 Assuming pure combinatorial block。 (github.com (https://github.com/YosysHQ/yosys/blob/main/frontends/ast/genrtlil.cc?utm_source=openai))
+
+        用 Icarus Verilog 跑 RTL 仿真，固定 a=0, b=1，只把 c_in 从 0 改成 1：
+
+        | 写法 | {c_out, s} |
+        |---|---|
+        | always @(a, b) | 01 → 01，块没被触发 |
+        | always @(a, b, c_in) | 01 → 10，正常更新 |
+
+        所以网表相同，不代表 RTL 仿真等价。这里建议用 always @*，让敏感列表自动包含 c_in。实验没有改动项目文件。
+
+    3. Yosys 没有“完全遵循 Verilog 仿真语义，否则报错”的全局开关。 但针对你碰到的敏感列表问题，可以让它在生成网表前直接失败：
+
+        yosys \
+          -W 'Assuming pure combinatorial block' \
+          -e 'Assuming pure combinatorial block' \
+          -p 'read_verilog top.v; synth -top carry_lookahead_adder_1_bit; write_verilog synth.v'
+
+        我用你本机的 Yosys 0.71+230 验证了：读到 第 23 行 (top.v:23) 时就报错，退出码为 1，不会执行 write_verilog。单独用 -e 不行，因为原消息是 Note；-W 先把它升级为警告，-e 再把警告升级为错误。
+
+        这个规则会同时拒绝第 23 和第 24 行。 Yosys 对完整和不完整的显式组合敏感列表都发同一条提示。这样可以在构建里强制组合块写成 always @*；但你这个“只有 c_in 变化时保持输出”的需求不能靠改成 @* 实现，仍然需要显式写出存储和更新条件。
+
+        这条规则只拦截一种已知风险，不是等价性检查。要验证你关心的行为，可以把上一轮的“只改变 c_in，断言输出保持”测试同时跑在 RTL 和综合网表上，用事件驱动仿真器（例如 Icarus Verilog），任何一边失败就让构建失败。
+
+* verilator 报错如上，分析下原因
+
+    ```
+    %Error-PROCASSWIRE: top.v:26:9: Procedural assignment to wire, perhaps intended var (IEEE 1800-2017 6.5): 'c_out'
+                                  : ... In instance carry_lookahead_adder_1_bit
+       26 |         c_out = g | (p & c_in);
+          |         ^~~~~
+    %
+    ```
+
+    这个报错的原因很明确：**你在 `always` 块（过程块）里给一个被声明为 `wire` 类型的信号 `c_out` 赋值了**。在 Verilog/SystemVerilog 的语义里，`wire`（线网）必须由连续赋值（`assign`）或模块端口驱动，不能作为 `always`/`initial` 块里的赋值目标；过程赋值的左值必须是变量类型（`reg` 或 SystemVerilog 的 `logic`/`var`）。
+
+    ### 为什么 Verilator 要报这个错
+
+    Verilator 做的是严格的语义检查。你的代码 `c_out = g | (p & c_in);` 出现在一个 `always` 块（或 `always_comb`）内部，这属于**过程赋值**。但 `c_out` 被声明成了 `wire`，于是 Verilator 抛出 `PROCASSWIRE` 错误。
+
+    有些综合工具（比如某些 FPGA 工具链）对 `wire` 和 `reg` 的区别管得比较松，会自动把被过程赋值的 `wire` 当成寄存器处理，所以代码能烧进板子跑。但仿真器（尤其是 Verilator）会严格按照 IEEE 标准拒绝这种写法。这是**代码本身不符合标准**，不是工具太苛刻。
+
+    ### 怎么改
+
+    根据你 `c_out` 的驱动方式，二选一：
+
+    **方案一：保留过程块，把 `c_out` 改成变量类型**
+
+    如果 `c_out` 确实是在 `always_comb` 或 `always @*` 里组合逻辑算出来的，就把声明改成：
+
+    ```verilog
+    // 原来： output wire c_out;  或  wire c_out;
+    output logic c_out;   // SystemVerilog 写法
+    // 或者（纯 Verilog-2001）
+    output reg c_out;
+    ```
+
+    **方案二：去掉过程块，改成连续赋值**
+
+    如果这个逻辑本来就是纯组合的，也可以保留 `wire` 声明，把 `always` 块里的赋值改成 `assign`：
+
+    ```verilog
+    assign c_out = g | (p & c_in);
+    ```
+
+    这样 `wire` 由连续赋值驱动，完全合法。
+
+    **不要**简单地把所有 `wire` 批量替换成 `reg` 就完事——只改真正需要过程赋值的那个信号，否则可能引入多驱动或端口类型冲突。
+
+* D flip flop synth
+
+    * user
+
+        module flop(
+            input data,
+            input clk,
+            input clrb,
+            output reg q,
+            output reg qb);
+
+            always @(posedge clk or negedge clrb) begin
+                if (clrb == 1'b0) begin
+                    q = 1'b0;
+                    qb = ~q;
+                end
+                else begin
+                    q = data;
+                    qb = ~q;
+                end
+            end
+        endmodule
+        为什么这段代码，yosys 给我综合出来 2 个 d 触发器？
+
+    * ai
+
+        你这段代码被 Yosys 综合出 2 个 D 触发器，是因为 **Yosys 没有将 `q` 和 `qb` 识别为同一个触发器的两个互补输出**。在它的内部表示和优化流程中，`q` 和 `qb` 被当成了两个需要独立存储状态的寄存器。
+
+        ### 🔍 代码的逻辑与 Yosys 的“视角”差异
+
+        从你的代码逻辑看，`qb` 永远是 `q` 的反相，它们共享同一个时钟和复位，理论上完全可以共用一个带 `Q` 和 `QN` 输出的触发器。
+
+        ```verilog
+        always @(posedge clk or negedge clrb) begin
+            if (!clrb) begin
+                q  <= 1'b0;
+                qb <= 1'b1; // 复位时 qb 为 1
+            end else begin
+                q  <= data;
+                qb <= ~data; // 正常工作时 qb 是 data 的反相
+            end
+        end
+        ```
+
+        但在 Yosys 看来，`q` 和 `qb` 是两个在时钟边沿被独立赋值的 `reg` 型变量。除非有特定的优化 Pass 能识别出这种互补关系，否则它就会为每个变量推断出一个独立的触发器。
+
+        ### ⚙️ Yosys 的相关优化机制与局限
+
+        Yosys 的 `opt_dff` Pass 虽然负责优化触发器，但其能力有限。相关讨论指出，Yosys 的 DFF 优化**不会检测由相同或互补信号驱动的输入**。对于带 `Q`/`QN` 双输出的触发器，Yosys 的官方态度是，这种结构在 ASIC 中常见，但在 FPGA 中几乎不存在，因此**不值得为其添加特殊处理**。
+
+        实践中，Yosys 更倾向于将来自工艺库的双输出触发器拆分成**一个单输出触发器加一个独立的反相器**来使用，而不是反过来将逻辑上的互补信号合并成一个双输出单元。
+
+        ### 💡 如何得到一个触发器？
+
+        既然让 Yosys 自动识别并合并这条路径不可靠，通常的解决办法是**从代码层面直接消除 `qb` 这个独立的寄存器变量**。
+
+        **推荐做法：将 `qb` 改为纯组合逻辑输出**
+
+        ```verilog
+        module flop(
+            input data,
+            input clk,
+            input clrb,
+            output reg q,
+            output wire qb // 改为 wire 类型
+        );
+
+            assign qb = ~q; // 用组合逻辑持续对 q 取反
+
+            always @(posedge clk or negedge clrb) begin
+                if (clrb == 1'b0) begin
+                    q <= 1'b0;
+                end else begin
+                    q <= data;
+                end
+            end
+        endmodule
+        ```
+
+        这样修改后，`qb` 不再是一个需要时钟驱动的存储单元，而是一个由 `q` 驱动的反相器。Yosys 在综合时，只会为 `q` 推断出一个 D 触发器，`qb` 则被综合成一个逻辑非门（`NOT` gate）。这完全符合 Yosys 当前“单输出触发器 + 反相器”的综合策略。
+
+        **备选思路：依赖综合后网表优化**
+
+        在一些特定的综合流程或目标工艺库（如某些 ASIC 库）中，后续的工艺映射工具**可能**会进行优化，将“触发器 + 反相器”的模式识别并吸收到带 `QN` 输出的触发器单元内部。但这属于后端优化的范畴，不能指望 Yosys 在 RTL 综合阶段自动完成。
+
+    * user
+
+        always @(posedge clk or negedge clrb) begin
+                if (clrb == 1'b0) begin
+                    q = 1'b0;
+                end
+                else begin
+                    q = data;
+                end
+                qb = ~q;
+            end
+        报错：
+        Found async reset \clrb in `\flop.$top.v:24$proc$1'.
+        ERROR: Async reset \clrb yields non-constant value 1'm for signal \qb.
+        这是为啥
+
+    * ai
+
+        这个报错的直接原因是：**Yosys 在推断异步复位触发器时，要求复位分支（`if (clrb == 1'b0)`）里赋给**`qb`**的值必须是一个编译期就能确定的常量，但你写的是**`qb = ~q;`**，而**`q`**是一个变量，所以 Yosys 认为**`~q`**不是一个常量**。
+
+        ### 🔍 为什么 Yosys 会报这个错？
+
+        Yosys 在 `proc_arst` 这个 Pass 中识别异步复位时，有一个硬性规定：**异步复位分支里被赋值的每一个信号，其复位值都必须是常量**（比如 `1'b0`、`1'b1` 或 `8'd255`）。
+
+        你修改后的代码虽然逻辑上在复位时 `q` 会是 `0`，所以 `qb` 会是 `1`，但 Yosys 并**不会**去推算这种“因为 `q` 是常量 `0`，所以 `~q` 也是常量 `1`”的间接关系。它只看到 `qb` 的赋值语句右边是一个**包含变量的表达式** `~q`，就直接判定为“非常量值”并报错。
+
+        这个错误信息（“yields non-constant value”）本身也有些误导性，Yosys 社区也承认这一点，因为它没有清晰指出真正的问题在于**异步复位分支中存在非常量赋值**。
+
+        ### 💡 如何修复？
+
+        修复的核心就是**确保在异步复位分支中，所有被赋值的信号都拿到一个明确的常量**。有两种推荐方法：
+
+        #### ✅ 方法一：在复位分支中直接赋常量值
+
+        如果你希望 `qb` 依然是寄存器输出，可以在复位分支里直接写死它的复位值，而不是通过 `~q` 来计算。
+
+        ```verilog
+        always @(posedge clk or negedge clrb) begin
+            if (clrb == 1'b0) begin
+                q  <= 1'b0;
+                qb <= 1'b1;   // ✅ 直接赋常量 1，而不是 ~q
+            end
+            else begin
+                q  <= data;
+                qb <= ~data;  // 正常工作时的赋值没问题
+            end
+        end
+        ```
+
+        **注意**：这里将阻塞赋值 `=` 改为了非阻塞赋值 `<=`，这是编写时序逻辑（触发器）的规范做法，可以避免仿真时的竞争风险。
+
+        #### ✅ 方法二（更推荐）：把 `qb` 改为组合逻辑输出
+
+        这是更根本、也更省资源的做法。让 Yosys 只综合出**一个**触发器（给 `q`），`qb` 则用一个**纯组合逻辑的反相器**实现。
+
+        ```verilog
+        module flop(
+            input  data,
+            input  clk,
+            input  clrb,
+            output reg  q,
+            output wire qb   // ✅ qb 改为 wire 类型
+        );
+
+            assign qb = ~q;   // ✅ 放在 always 块外，用连续赋值
+
+            always @(posedge clk or negedge clrb) begin
+                if (clrb == 1'b0) begin
+                    q <= 1'b0;
+                end
+                else begin
+                    q <= data;
+                end
+            end
+        endmodule
+        ```
+
+        这样修改后，`qb` 完全脱离了 `always` 块，Yosys 不会把它当作需要异步复位的存储元件，自然就不会触发这个错误。同时，这也完美解决了你之前“综合出两个触发器”的问题，最终只会得到一个触发器加一个反相器。
+
+    * user
+
+        yosys 是否有同时带 q 和 qb 的 d 触发器模型？
+
+    * ai
+
+        没有。根据 Yosys 的官方文档，其内置的触发器模型**只定义了单输出 `Q` 端口，不存在同时带有 `Q` 和 `QB`（或 `Q_N`）双输出的 D 触发器单元**。
+
+        ### 📄 Yosys 内部触发器模型概览
+        Yosys 的工艺库（gate-level cell library）中，所有 D 触发器单元均只包含一个数据输出端口 `Q`。无论是基础型还是带复位/使能型的触发器，其 Verilog 仿真模型都遵循这一结构。
+
+        *   **基础 DFF**：例如 `$_DFF_P_`，其模型为 `always @(posedge C) Q <= D;`，只有 `Q` 输出。
+        *   **带异步复位 DFF**：例如 `$_DFF_PN0_`，模型同样只声明了 `output reg Q`，复位逻辑直接作用于 `Q`。
+        *   **带使能/置位/复位 DFF**：如 `$_DFFE_PP_`、`$_DFFSR_PPP_` 等，端口列表中均未见 `QB` 或 `QN`。
+
+        ### 💡 为什么 Yosys 不提供双输出模型？
+        这与你之前遇到的“综合出两个触发器”和“异步复位报错”问题是同一个根源。Yosys 的设计哲学倾向于在 RTL 综合阶段使用**单输出触发器 + 独立反相器**的简单模型。双输出触发器（如标准单元库中的 `dfbbp` 或某些 ASIC 库单元）通常被视为后端工艺映射（technology mapping）或特定工艺库的优化范畴，而不是通用综合工具的内置基础单元。
+
+        ### ⚠️ 关于“Liberty 库映射”的补充
+        需要注意的是，虽然 Yosys **内部**没有双输出 DFF 模型，但在使用 `dfflibmap` 将设计映射到具体的 Liberty 工艺库时，如果目标库中确实存在 `Q` 和 `QN` 双输出的触发器单元，理论上映射工具**有可能**会利用它。但这取决于具体的库文件定义和映射策略，并不能改变 Yosys 在 RTL 综合阶段“先拆分为单输出触发器+反相器”的基本行为。
+
+    * user
+
+        既然在综合阶段已经是单输出 D 触发器了，后面还怎么映射到 Q / QN 的双输出触发器单元？
+
+    * ai
+
+        你的疑问很关键。在综合阶段拆成“单输出触发器 + 反相器”后，**后续的工艺映射（`dfflibmap`）确实有可能将它们重新合并，映射到工艺库中带 `Q`/`QN` 双输出的触发器单元上**，但这并非默认必然发生的行为，而是一种有条件、且实现上比较“朴素”的优化。
+
+        ### 🔍 它是怎么尝试“合并”的？
+
+        根据 Yosys 开发者的讨论，`dfflibmap` 处理双输出单元的设想很直接：**当它发现一个触发器的 `Q` 输出后面紧跟着一个反相器时，它会尝试用工艺库里带 `QN` 输出的触发器单元来同时替代这两个单元**，从而节省面积。
+
+        也就是说，它并不是在 RTL 综合阶段就“预见”到后面要合并，而是在 `dfflibmap` 这一步，**回头去识别**之前生成的“触发器+反相器”模式。
+
+        ### ⚠️ 现实中的限制与不确定性
+
+        不过，这个功能在实际使用中面临几个问题：
+
+        1.  **触发条件苛刻**：这种合并**仅当反相器直接连接在触发器的 `Q` 输出端时**才可能生效。如果你的反相器（对应 `qb`）和触发器 `q` 之间还隔了其他逻辑，或者反相器的输出扇出到了别处，这个简单的模式匹配就会失败。
+        2.  **实现可能不稳定**：相关讨论指出，这个功能曾经被加入，但后来可能因为其他改进（如 PR #2243）而**在实际上失效或受到影响**，说明其鲁棒性并不完美。
+        3.  **Yosys 官方态度**：Yosys 的核心开发者曾表示，虽然 ASIC 库里普遍有双输出触发器，但这种结构在 FPGA 中基本不存在，因此**为一个“几乎不会发生”的场景投入精力意义不大**。这解释了为什么该功能没有被优先保证和充分测试。
+
+        ### 💎 总结
+
+        所以，流程是：**综合阶段拆成“触发器+反相器” → 工艺映射阶段 `dfflibmap` 尝试识别并合并回双输出单元**。但这个合并能否成功，取决于你的网表结构是否恰好是“反相器直接挂在触发器输出上”这种简单模式，并且依赖于 Yosys 该功能在当前版本中的实现状态。
+
+        因此，最稳妥的做法仍然是**从代码层面避免产生这个反相器**（例如用 `assign qb = ~q;`），这样无论 `dfflibmap` 是否成功合并，你都能稳定地得到一个触发器加一个反相器（或一个双输出单元）的结果，而不会因为工具行为的不确定性而困惑。
+
+    * user
+
+        详细讲讲 dfflibmap
+
+    * ai
+
+        `dfflibmap` 是 Yosys 中负责将内部抽象的触发器（FF）单元，映射到目标 Liberty 工艺库中具体标准单元的关键步骤。它的核心任务是在逻辑综合和物理实现之间架起桥梁，确定你的设计最终使用哪种具体的物理触发器。
+
+        ### 🎯 核心定位与流程位置
+
+        在典型的 ASIC 综合流程中，技术映射分为两步，`dfflibmap` 是第一步，且**必须先于组合逻辑映射**：
+
+        1.  **`dfflibmap`**：专门负责映射**寄存器（触发器）**。它只从 Liberty 文件中读取触发器单元的信息。
+        2.  **`abc`**：负责映射**组合逻辑**。
+
+        这个顺序很重要，因为 `dfflibmap` 在映射过程中可能会为了适配目标库的触发器极性（例如，库中只有带反相时钟或反相复位的触发器）而**添加反相器**。先映射触发器，可以让后续的组合逻辑映射（`abc`）将这些反相器一并优化掉。
+
+        ### 📝 命令用法与关键选项
+
+        基本用法是 `dfflibmap -liberty <file>`。它有几个实用的选项：
+
+        *   **`-prepare`**：只做“预处理”。它会将内部的触发器转换成与 Liberty 库中最匹配的内部单元类型，但**不实际映射**到目标单元。这常用于探索或分步调试。
+        *   **`-map-only`**：只映射那些**类型已经完全匹配**的内部单元，跳过需要转换的，留下未映射的单元不动。
+        *   **`-info`**：仅打印出目标库中可用的触发器单元列表、它们对应的内部类型，以及将要传递给 `dfflegalize` 的参数。**不会修改设计**，用于信息查询。
+        *   **`-dont_use <cell_name>`**：禁止使用指定的单元。可以用通配符（glob patterns）来排除某一类单元，例如 `-dont_use "*DFF*"`。
+
+        ### ⚠️ 已知的局限性与“坑”
+
+        `dfflibmap` 的实现相对“硬编码”，存在一些明确的限制，了解这些能帮你避免踩坑：
+
+        1.  **不支持带使能（Enable）的触发器**：截至相关的 Issue 讨论，`dfflibmap` **尚未支持**映射到 Liberty 库中带有使能端（Enable）的触发器单元。它主要处理基础的 DFF 以及带异步置位/复位的变体。
+        2.  **不感知时序与面积**：当 Liberty 库中存在多个功能相同但时序/面积特性不同的触发器（如低面积版和高速度版）时，`dfflibmap` **不会**根据关键路径进行智能选择。对它而言，所有匹配的单元都是等效的，它只会**随意挑选一个**。如果需要指定特定单元，通常只能手动实例化或修改工具。
+        3.  **对置位/复位冲突的处理不严谨**：当触发器同时被置位和复位时，Liberty 文件中的 `clear_preset_var1/2` 属性定义了输出状态。但 `dfflibmap` **会忽略**这些属性，简单地假设冲突时的行为可以被任意替换，这可能导致与库模型仿真结果不一致。
+        4.  **不处理锁存器（Latch）**：`dfflibmap` 只负责触发器（Flip-Flop），不负责锁存器。锁存器的映射通常需要借助 `techmap` 和自定义的映射文件来完成。
+
+        ### 💎 总结
+
+        `dfflibmap` 是一个专注于触发器映射的工具，它简单直接，但功能也相对基础。它不会做复杂的优化决策（如时序驱动选择），也缺乏对某些高级触发器特性（如使能）的支持。在你的场景中，它确实有可能识别出“触发器 + 反相器”的模式并尝试合并到双输出单元，但这种合并依赖于模式匹配的成功，且受限于上述实现上的局限，并非一个稳定可靠的优化手段。
+
+    * user
+
+        那么那些商业 eda 软件呢，他们也会综合成单输出 D 触发器 + 反相器吗？
+
+    * ai
+
+        商业 EDA 工具的处理方式**并非单一固定**，而是取决于目标工艺库（或 FPGA 架构）以及工具自身的优化策略。与 Yosys 倾向于先拆成“单输出触发器+反相器”不同，商业工具通常**会主动利用**工艺库中现成的双输出（Q/QN）触发器单元，或在特定条件下进行优化。
+
+        ### ASIC 综合工具：倾向于利用库中的双输出单元
+
+        对于 ASIC 流程，商业综合工具（如 Cadence Genus、Synopsys Design Compiler）的核心任务之一就是**高效映射到目标标准单元库**。
+
+        *   **主动映射到双输出单元**：如果 Liberty 库中提供了带 `Q` 和 `QN` 输出的触发器单元（例如 SkyWater PDK 中的 `dfbbn` 就明确带有 `Q` 和 `Q_N` 输出），综合工具在进行时序映射时，完全有可能将 RTL 中互补的逻辑（如 `q` 和 `~q`）**直接映射到这个单一物理单元上**。这比使用“触发器+独立反相器”更节省面积和功耗。
+        *   **工具具备相关优化能力**：Cadence Genus 的文档提到，其“顺序映射（Sequential Mapping）”功能会“利用库中的复杂触发器来改善单元数量，有时也改善面积或时序”。这说明商业工具在架构上支持识别并利用这类复杂单元。此外，Genus 还具备“折叠相等和相反引脚（Collapsing equal and opposite pins）”的能力，这暗示它能够识别逻辑上互补的信号关系，为合并到双输出单元创造了条件。
+        *   **参考文档的暗示**：一份关于硬件描述语言的参考文档在讨论推断触发器时提到，使用 `qb` 输出“**通常会被推断出的触发器吸收，因为大多数（触发器）都有一个 `qb` 端口**”。这反映了在 ASIC 设计环境中，利用触发器自带的互补输出是一种常见且被工具支持的预期行为。
+
+        ### FPGA 综合工具：情况完全不同
+
+        对于 FPGA 流程，情况则截然相反。由于主流 FPGA 的底层可编程逻辑单元（如 Xilinx 的 SLICEL/SLICEM）中的触发器**普遍只提供单输出 `Q`**，综合工具（如 Vivado）在底层**没有**双输出触发器可供映射。
+
+        因此，在 FPGA 上，如果你在 RTL 中写了 `q` 和 `qb` 两个独立的寄存器，或者用 `assign qb = ~q;`，综合工具最终会使用一个触发器和一个查找表（LUT）配置成的反相器来实现，因为这是硬件结构决定的唯一可行路径。
+
+        ### 总结
+
+        所以，回到你的场景：Yosys 的处理方式（拆成单输出触发器+反相器）更接近 **FPGA 的思维**，或者说它没有为 ASIC 中常见的双输出单元做充分的优化准备。而商业 ASIC 综合工具则会**主动寻找并利用**工艺库中的双输出触发器，来获得更好的面积和功耗结果。商业 FPGA 工具则受限于硬件架构，同样只能使用单输出触发器加反相器（LUT）的方案。
+
+    * user
+
+        如果我不确定映射到 fpga 上还是 asic 上，我希望保留两种映射能力，让综合器去做判断。那么我该怎么写 rtl，使用 assign qb = ~q ? 还是 output reg q, output reg qb，然后 qb = ~q ?
+
+    * ai
+
+        结论是：**使用 `output reg q, output reg qb` 然后在 `always` 块里写 `qb = ~q` 是更差的选择**。对于“不确定目标平台、希望综合器自行判断”的需求，**`assign qb = ~q` 是正确且安全的写法**。
+
+        两种写法的本质区别在于综合器“看到”的硬件意图不同，这直接决定了它在 ASIC 和 FPGA 两条路径上分别能做什么。
+
+        ### 为什么 `qb = ~q` 放在 `always` 块里是危险的
+
+        你之前遇到的 Yosys 报错（`Async reset yields non-constant value`）正是这个写法的直接后果。当 `qb` 在时序 `always` 块内被赋值时，综合器会将它视为一个**独立的寄存器**，需要为它推断出独立的触发器、独立的复位逻辑。而 `~q` 在复位分支里不是一个编译期常量，Yosys 的异步复位推断规则不允许这种情况。
+
+        即使没有异步复位，把 `qb` 放在 `always` 块里也会让综合器倾向于生成**两个触发器**，而不是一个触发器加一个反相器。在 FPGA 上，这直接浪费了一个宝贵的触发器资源；在 ASIC 上，虽然 `dfflibmap` 有“触发器+反相器 → 双输出单元”的合并逻辑，但正如之前讨论的，这个合并依赖于模式匹配且实现并不稳定。
+
+        ### 为什么 `assign qb = ~q` 是兼顾两端的写法
+
+        当 `qb` 用 `assign` 驱动时，它被明确声明为一个**线网（wire）**，其值由组合逻辑持续驱动。综合器看到的是一个纯粹的“对 `q` 取反”的组合路径，没有任何时序语义。
+
+        - **在 ASIC 上**：综合器会先得到一个触发器（驱动 `q`）和一个反相器（驱动 `qb`）。在后续的 `dfflibmap` 阶段，如果工艺库中存在带 `Q`/`QN` 的双输出触发器，工具**有机会**识别“触发器输出接反相器”这个模式，并将两者合并为一个单元，从而节省面积。即使合并失败，功能也完全正确，只是多了一个反相器的面积。
+        - **在 FPGA 上**：FPGA 的底层触发器通常只有单输出 `Q`，不存在双输出单元。`assign qb = ~q` 会自然地映射为一个触发器加一个 LUT 实现的反相器。这是 FPGA 架构下的唯一合理方案，也是综合器期望看到的写法。
+
+        此外，从编码规范角度，在时序 `always` 块内混合使用非阻塞赋值（给 `q`）和依赖 `q` 新值的阻塞赋值（给 `qb`）也是不推荐的，容易在仿真和综合之间产生不一致。`assign` 将组合逻辑与时序逻辑清晰分离，避免了这类风险。
+
+        ### 最终建议的 RTL 写法
+
+        ```verilog
+        module flop(
+            input  data,
+            input  clk,
+            input  clrb,
+            output reg  q,
+            output wire qb   // 声明为 wire
+        );
+
+            assign qb = ~q;  // 组合逻辑取反，脱离 always 块
+
+            always @(posedge clk or negedge clrb) begin
+                if (clrb == 1'b0) begin
+                    q <= 1'b0;
+                end else begin
+                    q <= data;
+                end
+            end
+        endmodule
+        ```
+
+        这样写，你把“是否利用双输出触发器”的决策权完全交给了综合器和工艺库：ASIC 流程有机会合并优化，FPGA 流程则得到标准的触发器+反相器实现，两端都不会产生错误或意外的资源浪费。
+
+    * user
+
+        我该如何明确指出我想要一个默认元件库里的 D 触发器，比如 standard_pos_dff my_dff_instance(q, data, clk, resetn); ?
+
+    * ai
+
+        在 Yosys 中，你**不能**像写 `standard_pos_dff my_dff_instance(...)` 那样，直接用“默认元件库”里的名称来例化一个 D 触发器。Yosys 没有这样一个固定的“默认元件库”供你在 RTL 中直接调用。
+
+        ### 为什么不能直接例化“默认库”的 DFF
+
+        Yosys 的内部流程分为两步：先把 RTL 转换成**内部通用单元**（如 `$_DFF_P_`、`$_DFF_PN0_`），再通过 `dfflibmap` 把这些内部单元**映射到目标工艺库**的具体单元上。
+
+        你在 RTL 中写的 `standard_pos_dff` 这个名称，Yosys 并不认识。它只认识自己内部定义的单元类型（如 `$_DFF_P_`），或者你在 Liberty 文件中实际定义的单元名（如 `DFF_X1`、`dfbbn` 等）。
+
+        ### 如果你确实想“强制指定”某个触发器
+
+        有两条路径，但都不是“默认库”的概念：
+
+        **路径一：直接例化目标工艺库中的具体单元**
+
+        如果你已经知道目标库中某个触发器的确切名称（比如 `my_lib_pos_dff`），并且该单元在 Liberty 文件中有定义，你可以在 RTL 中直接例化它：
+
+        ```verilog
+        my_lib_pos_dff my_dff_instance (
+            .Q(q),
+            .D(data),
+            .CLK(clk),
+            .RSTN(clrb)
+        );
+        ```
+
+        但这要求：
+        - 该单元名在你的 Liberty 文件中**真实存在**。
+        - 综合脚本中通过 `read_liberty -lib` 加载了该库，让 Yosys 知道这个单元是“黑盒”或可映射的。
+        - 你**放弃了**让综合器自动选择触发器的灵活性——这个例化会被保留，不会被 `dfflibmap` 替换。
+
+        **路径二：用 `dfflibmap` 的 `-dont_use` 排除其他单元，间接“逼”它选你想要的**
+
+        如果你希望综合器自动映射，但只想让它用某一个特定触发器，可以用 `dfflibmap` 的 `-dont_use` 选项排除其他候选：
+
+        ```tcl
+        dfflibmap -liberty mylib.lib -dont_use "*DFF*" -dont_use "*SDFF*"
+        ```
+
+        但这种方式仍然依赖库中**存在**你想要的单元，且 `dfflibmap` 的匹配逻辑能正确识别它。
+
+        ### 更实际的建议
+
+        对于“不确定 FPGA 还是 ASIC、希望综合器自行判断”的场景，**不要试图在 RTL 中例化具体触发器**。保持你之前确定的写法：
+
+        ```verilog
+        output reg  q,
+        output wire qb
+        assign qb = ~q;
+        always @(posedge clk or negedge clrb) ...
+        ```
+
+        让 Yosys 的 `proc` 阶段推断出内部触发器（如 `$_DFF_PN0_`），再由 `dfflibmap` 根据你提供的 Liberty 文件去选择最合适的物理单元。这才是 Yosys 设计流程的预期用法。
+
+        如果你确实需要**锁定**某个特定单元（例如为了满足后端约束），正确做法是在综合脚本层面操作（通过 `-dont_use` 或后处理网表替换），而不是在 RTL 中硬编码一个 Yosys 不认识的“默认库”名称。
+
+    * user
+
+        output reg q, output reg qb 这种写法和 output reg q + output qb + assign qb = ^q; 显然差别很大，对于一些常用元件，是否有标准写法，或者标准元件库，类似 c++ 的 stl 这样的东西？
+
+    * ai
+
+        没有。Verilog 不存在类似 C++ STL 那样的“标准元件库”。你无法通过一个统一的库名或固定端口名，来例化一个跨平台通用的 D 触发器。
+
+        ### 为什么没有“STL 式”的标准库
+
+        Verilog 是硬件描述语言，不是软件编程语言。C++ 的 STL 之所以能统一，是因为底层 CPU 指令集是固定的（x86、ARM 等），标准库只需封装通用算法。而 Verilog 描述的硬件最终要映射到**具体的物理器件**上：不同 FPGA 厂商的底层触发器结构不同，不同 ASIC 工艺库的单元命名、端口、甚至复位极性都各不相同。
+
+        因此，同一个“D 触发器”的概念，在 Xilinx 库里可能叫 `FDRE`，在某个 ASIC 库里可能叫 `DFF_X1`，端口名也未必是 `D`、`CLK`、`Q`。你无法写一个 `standard_pos_dff` 让所有工具都认识。
+
+        ### 那实际工程中怎么做？
+
+        虽然没有统一标准库，但有几类“事实上的常用资源”可供参考：
+
+        **1. Yosys 的内部单元库（仅限 Yosys 流程）**
+
+        Yosys 确实有一套内部定义的触发器单元，比如 `$_DFF_P_`、`$_DFF_PN0_` 等。但这是 **Yosys 内部中间表示**，不是给你在 RTL 里直接例化的。你写 `$_DFF_P_ my_dff(...)` 在 Yosys 流程中可能能工作，但换到 Vivado 或 Design Compiler 就完全无效。它只解决“Yosys 内部怎么表示”，不解决“跨平台通用”。
+
+        **2. FPGA 厂商的 IP 核 / 原语库**
+
+        Xilinx、Intel 等厂商提供丰富的 IP 库和底层原语（如 Xilinx 的 `FDRE`、`FDCE`），可以直接例化。但这些是**厂商锁定**的，换一家 FPGA 就要重写。
+
+        **3. 开源可综合模块库**
+
+        社区有一些开源 Verilog 模块集合（如 `basic_verilog`、`oh` 库），包含 FIFO、SPI、GPIO 等常用模块。但这些库里的“触发器”通常仍是行为级写法，或者封装成参数化模块，**并没有一个统一的“标准 DFF 单元”命名规范**。
+
+        ### 回到你的场景：该怎么办
+
+        你之前确定的写法——`output reg q` + `output wire qb` + `assign qb = ~q`——就是**最接近“标准写法”的答案**。它不是通过例化一个固定名称的元件来实现，而是通过**行为级描述让综合器去推断**。
+
+        - 在 ASIC 流程中，综合器看到 `always @(posedge clk or negedge clrb)` 会推断出内部触发器，再由 `dfflibmap` 映射到你 Liberty 库里的具体单元。
+        - 在 FPGA 流程中，综合器会映射到该厂商的底层触发器原语。
+
+        你**不需要**、也**不应该**在 RTL 中试图指定“我要用哪个物理触发器”。把行为写对，让工具去选，才是跨平台兼容的唯一可行路径。如果你确实需要锁定某个特定单元（比如为了满足后端约束），正确做法是在综合脚本层面操作（如 `dfflibmap -dont_use` 或后处理网表替换），而不是在 RTL 中硬编码一个不存在的“标准库”名称。
 
 * 如果 always 中使用阻塞赋值，通常会被综合成什么电路？
 
@@ -5082,11 +4425,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
 * 全加器
 
-    全加器负责计算：
-
-    - 本位和 $ S_i = A_i \oplus B_i \oplus C_i $
-    - 进位输出 $ C_{i+1} = A_iB_i + C_i(A_i \oplus B_i) $
-
     **进位生成/传播逻辑**：
 
     定义：
@@ -5112,23 +4450,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
 * 加法器
 
-    一位全加器的真值表：
-
-    | $X_i$ | $Y_i$ | $C_{i-1}$ | $S_i$ | $C_i$ |
-    | - | - | - | - | - |
-    | 0 | 0 | 0 | 0 | 0 |
-    | 0 | 0 | 1 | 1 | 0 |
-    | 0 | 1 | 0 | 1 | 0 |
-    | 0 | 1 | 1 | 0 | 1 |
-    | 1 | 0 | 0 | 1 | 0 |
-    | 1 | 0 | 1 | 0 | 1 |
-    | 1 | 1 | 0 | 0 | 1 |
-    | 1 | 1 | 1 | 1 | 1 |
-
-    其中 X, Y 表示加数，S 表示和，C_{i-1} 表示来自低位的进位，C_i 表示向高位的进位。
-
-    从真值表可以写出如下的逻辑表达式：
-
     $$C_i = X_i Y_i + Y_i C_{i-1} + X_i C_{i-1}$$
 
     $$S_i = X_i \overline{C}_i + Y_i \overline{C}_i + C_{i-1} \overline{C}_i + X_i Y_i C_{i-1}$$
@@ -5148,18 +4469,6 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
         ---
 
         1. $C_i$ 是怎么来的
-
-            看真值表中 $C_i=1$ 的行：
-
-            $$
-            (X,Y,C)=(0,1,1),(1,0,1),(1,1,0),(1,1,1)
-            $$
-
-            写成最小项：
-
-            $$
-            C_i=\bar X Y C+X\bar Y C+XY\bar C+XYC
-            $$
 
             合并相邻项：
 
@@ -5957,7 +5266,24 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
     - 综合工具（Vivado/Quartus/Design Compiler）都能正确展开 generate for，展开后和你手写的 4 个实例等价。
     - 注意 `genvar` 循环变量在循环体内是常量，所以 `a[i]`、`carry[i-1]` 都是合法的静态位选。
 
-#### 半加器
+#### 半加器 (half adder)
+
+* 半加器
+
+    - 功能：只能对两个 1 位二进制数（A 和 B）进行相加，输出“和”与“进位”。
+
+    - 输入：2 个（A、B），没有进位输入。
+
+    - 输出：2 个（Sum 和、Carry 进位）。
+
+    - 逻辑关系：
+
+      - Sum = A ⊕ B（异或）
+
+      - Carry = A · B（与）
+
+    - 局限：无法接收来自低位的进位，因此不能直接级联构成多位加法器。
+
 
 真值表：
 
@@ -5967,17 +5293,154 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
 (empty, s = xxx, c = xxx)
 
-#### 全加器
+* 半加器有什么应用
 
-真值表：
+    半加器虽然功能简单、不能直接级联构成多位加法器，但它在数字电路和教学中仍有不少实际应用，主要集中在**不需要进位输入**或**需要独立处理进位/和**的场合。
 
-(empty)
+    ### 1. 构成全加器
+    这是半加器最经典的应用。一个全加器可以由**两个半加器 + 一个或门**组成：
+    - 第一个半加器处理 A、B，得到中间和 S1 与进位 C1；
+    - 第二个半加器处理 S1 与 Cin，得到最终和 Sum 与进位 C2；
+    - C1 与 C2 通过或门得到 Cout。
 
-逻辑代数公式：
+    因此半加器是全加器的基本构建模块。
 
-(empty)
+    ### 2. 多位加法器的最低位
+    在行波进位加法器中，**最低位（LSB）没有来自低位的进位输入**，因此可以用半加器代替全加器，节省一个输入和部分逻辑门。更高位才需要全加器。
+
+    ### 3. 增量器 / 加 1 电路
+    对二进制数加 1 时，最低位相当于“某位 + 1”，可用半加器实现最低位的求和与进位，再配合全加器向上传播进位。类似地，某些计数器、地址递增电路中会用到半加器思想。
+
+    ### 4. 奇偶校验与模 2 加法
+    半加器的“和”输出就是异或运算，即模 2 加法。因此半加器（或其中的异或门）可用于：
+    - 奇偶校验位生成与检测；
+    - 二进制数的奇偶性判断；
+    - 简单的模 2 运算电路。
+
+    ### 5. 比较器与错误检测
+    两个 1 位二进制数相加时，半加器输出的“和”为 0 且“进位”为 0 等组合，可用于简单的一致性/错误检测逻辑。异或部分也常用于“不等”检测。
+
+    ### 6. 教学与逻辑设计入门
+    半加器是讲解组合逻辑、真值表、卡诺图、异或/与门综合的经典例子，也是理解全加器和多位加法器的基础。
+
+    ### 7. 资源受限时的优化
+    在某些 FPGA/ASIC 设计中，如果某一位明确不需要进位输入（如最低位、某些专用数据通路），用半加器比全加器更省资源、延迟更低。
+
+    **总结**：半加器的直接独立应用不如全加器广泛，但它作为全加器的子模块、多位加法器的最低位、加 1/计数电路、奇偶校验与模 2 运算的基本单元，仍然有明确且实用的价值。
+
+#### 全加器 (full adder)
+
+* 全加器简介 (一位全加器)
+
+    功能：对两个 1 位二进制数以及来自低位的进位输入（Cin）三者相加，输出“和”与向高位的进位。
+
+    输入：3 个（A、B、Cin）。
+
+    输出：2 个（Sum、Cout）。
+
+    * 真值表
+
+        | A | B | C_in | S | C_out |
+        | - | - | - | - | - |
+        | 0 | 0 | 0 | 0 | 0 |
+        | 0 | 0 | 1 | 1 | 0 |
+        | 0 | 1 | 0 | 1 | 0 |
+        | 0 | 1 | 1 | 0 | 1 |
+        | 1 | 0 | 0 | 1 | 0 |
+        | 1 | 0 | 1 | 0 | 1 |
+        | 1 | 1 | 0 | 0 | 1 |
+        | 1 | 1 | 1 | 1 | 1 |
+
+        其中 A, B 表示加数，S 表示和，C_in 表示来自低位的进位，C_out 表示向高位的进位。
+
+    * 逻辑代数公式
+
+        * 本位和
+
+            $$S = A \oplus B \oplus C_{in}$$
+
+        * 进位输出
+
+            根据真值表直接写出：
+
+            $$
+            C_{out} = A B + B C_{in} + A C_{in}
+            $$
+
+            上面式子经过优化：
+
+            $$
+            C_{out} = A B + C_{in} (A \oplus B)
+            $$
+
+            (为什么上面的 A + B，这里改成了 A ^ B?)
+
+        注：
+
+        1. C 的推导
+
+            真值表中 $C_{out} = 1$ 的行：
+
+            $$
+            (A,B,C) = (0,1,1), (1,0,1), (1,1,0), (1,1,1)
+            $$
+
+            写成最小项：
+
+            $$
+            C_{out}
+            = \bar X Y C + X \bar Y C + X Y \bar C + X Y C
+            $$
+
+        2. A + B = A ^ B + AB
+
+            代入第一个式子，化简可得第二个式子
+
+            A ^ B 可以复用 S 的输出, 后续还可以用于计算超前进位加法器里的 P。好处比 A+B 多
+
+    优势：可以级联，多个全加器串联即可构成多位二进制加法器（如行波进位加法器）。
+
+    全加器可由两个半加器加一个或门构成
+
+* 使用Verilog运算符的简单实现
+
+    ```verilog
+    module adder_simple (
+        input  [3:0] a,
+        input  [3:0] b,
+        input  cin,
+        output [3:0] s,
+        output cout
+    );
+
+    assign {cout, s} = a + b + cin;
+
+    endmodule
+    ```
 
 #### 行波进位加法器
+
+* 4位行波进位加法器
+
+    ```verilog
+    module adder_4bit_ripple (
+        input  [3:0] a,      // 4位加数1
+        input  [3:0] b,      // 4位加数2
+        input  cin,          // 进位输入
+        output [3:0] s,      // 4位和
+        output cout          // 进位输出
+    );
+
+        wire c1, c2, c3;         // 内部进位信号
+
+        // 实例化4个全加器
+        full_adder fa0 (.a(a[0]), .b(b[0]), .cin(cin),   .s(s[0]), .cout(c1));
+        full_adder fa1 (.a(a[1]), .b(b[1]), .cin(c1),    .s(s[1]), .cout(c2));
+        full_adder fa2 (.a(a[2]), .b(b[2]), .cin(c2),    .s(s[2]), .cout(c3));
+        full_adder fa3 (.a(a[3]), .b(b[3]), .cin(c3),    .s(s[3]), .cout(cout));
+
+    endmodule
+    ```
 
 #### 超前进位加法器 (Carry Lookahead Adder, CLA)
 
@@ -5989,11 +5452,29 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
         超前进位加法器通过**并行计算进位**，避免了行波进位加法器中进位逐级传递的延迟。核心公式：
 
-        - 生成信号：`Gi = Ai & Bi`
-        - 传播信号：`Pi = Ai ^ Bi`
+        - 生成信号：
+
+            $G_i = A_i B_i$
+
+            `Gi = Ai & Bi`
+
+        - 传播信号：
+
+            $P_i = A_i \oplus B_i$
+
+            `Pi = Ai ^ Bi`
+
         - 进位：`C(i+1) = Gi | (Pi & Ci)`
 
-        展开 4 位进位：
+        4 位超前进位逻辑并行计算：
+
+        * $C_1 = G_0 + P_0 C_0$
+
+        * $C_2 = G_1 + P_1 G_0 + P_1 P_0 C_0$
+
+        * $C_3 = G_2 + P_2 G_1 + P_2 P_1 G_0 + P_2 P_1 P_0 C_0$
+
+        * $C_4 = G_3 + P_3 G_2 + P_3 P_2 G_1 + P_3 P_2 P_1 G_0 + P_3 P_2 P_1 P_0 C_0$
 
         ```
         C1 = G0 | (P0 & C0)
@@ -6041,6 +5522,7 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
             assign sum[1] = p[1] ^ c1;
             assign sum[2] = p[2] ^ c2;
             assign sum[3] = p[3] ^ c3;
+            // assign s = p ^ c[3:0];
 
             // 最终进位
             assign cout = c4;
@@ -6048,9 +5530,7 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
         endmodule
         ```
 
-        ---
-
-        ## 三、测试平台 (Testbench)
+        三、测试平台 (Testbench)
 
         ```verilog
         `timescale 1ns/1ps
@@ -6109,9 +5589,7 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
         endmodule
         ```
 
-        ---
-
-        ## 四、说明
+        四、说明
 
         | 特性 | 说明 |
         |------|------|
@@ -6456,6 +5934,964 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
         如需**层次化 16 位（4×4 位 CLA 块 + 块级 LGU）**版本，我可以继续给出完整代码。
 
+    * 分组超前进位加法器
+
+        用4个4位超前进位加法器（CLA）组成16位CLA，关键思路是**分层超前进位**：片内用4位CLA并行产生局部进位，片间再用一级超前进位逻辑（Lookahead Carry Unit, LCU）并行产生4个片间进位，避免4个4位CLA之间串行进位。
+
+        一、整体结构
+
+        16位加法器分为4个4位块：
+
+        | 块 | 位范围 | 输入 | 输出 |
+        |---|---|---|---|
+        | 块0 | [3:0] | A[3:0], B[3:0], C0 | S[3:0], 块进位输出 |
+        | 块1 | [7:4] | A[7:4], B[7:4], C4 | S[7:4], 块进位输出 |
+        | 块2 | [11:8] | A[11:8], B[11:8], C8 | S[11:8], 块进位输出 |
+        | 块3 | [15:12] | A[15:12], B[15:12], C12 | S[15:12], C16 |
+
+        每个4位CLA内部已经能并行产生本块内的C1、C2、C3，但**块间进位C4、C8、C12、C16**不能靠块0→块1→块2→块3串行传递，否则就退化成行波进位。因此需要**第二级超前进位逻辑**来并行产生这4个块间进位。
+
+        二、每个4位CLA需要额外输出块生成/传播信号
+
+        标准4位CLA内部已经有：
+
+        - 位生成：\(G_i = A_i B_i\)
+        - 位传播：\(P_i = A_i \oplus B_i\)
+
+        为了支持片间超前进位，每个4位块还要输出**块生成信号**和**块传播信号**：
+
+        \[
+        G_{block} = G_3 + P_3G_2 + P_3P_2G_1 + P_3P_2P_1G_0
+        \]
+
+        \[
+        P_{block} = P_3P_2P_1P_0
+        \]
+
+        含义：
+
+        - \(G_{block}=1\)：本块一定产生进位，与输入进位无关。
+        - \(P_{block}=1\)：若本块输入进位为1，则本块一定把进位传到输出。
+
+        记4个块的块生成/传播为：
+
+        \[
+        G_0^*, P_0^* \quad (位[3:0])
+        \]
+        \[
+        G_1^*, P_1^* \quad (位[7:4])
+        \]
+        \[
+        G_2^*, P_2^* \quad (位[11:8])
+        \]
+        \[
+        G_3^*, P_3^* \quad (位[15:12])
+        \]
+
+        ---
+
+        ## 三、第二级超前进位逻辑（LCU）
+
+        用这4组块生成/传播信号，并行计算块间进位：
+
+        \[
+        C_4 = G_0^* + P_0^* C_0
+        \]
+
+        \[
+        C_8 = G_1^* + P_1^*G_0^* + P_1^*P_0^*C_0
+        \]
+
+        \[
+        C_{12} = G_2^* + P_2^*G_1^* + P_2^*P_1^*G_0^* + P_2^*P_1^*P_0^*C_0
+        \]
+
+        \[
+        C_{16} = G_3^* + P_3^*G_2^* + P_3^*P_2^*G_1^* + P_3^*P_2^*P_1^*G_0^* + P_3^*P_2^*P_1^*P_0^*C_0
+        \]
+
+        这4个进位由**独立的与门/或门网络**并行产生，不依赖块0先算出C4再传给块1。算出后分别送入：
+
+        - 块0的输入进位：\(C_0\)
+        - 块1的输入进位：\(C_4\)
+        - 块2的输入进位：\(C_8\)
+        - 块3的输入进位：\(C_{12}\)
+
+        块3的进位输出就是 \(C_{16}\)。
+
+        ---
+
+        ## 四、每个4位CLA内部做什么
+
+        以块1为例，输入为 \(A[7:4], B[7:4], C_4\)。块内仍然用4位CLA逻辑：
+
+        \[
+        G_4 = A_4B_4,\quad P_4 = A_4\oplus B_4
+        \]
+        \[
+        G_5 = A_5B_5,\quad P_5 = A_5\oplus B_5
+        \]
+        \[
+        G_6 = A_6B_6,\quad P_6 = A_6\oplus B_6
+        \]
+        \[
+        G_7 = A_7B_7,\quad P_7 = A_7\oplus B_7
+        \]
+
+        块内进位：
+
+        \[
+        C_5 = G_4 + P_4C_4
+        \]
+        \[
+        C_6 = G_5 + P_5G_4 + P_5P_4C_4
+        \]
+        \[
+        C_7 = G_6 + P_6G_5 + P_6P_5G_4 + P_6P_5P_4C_4
+        \]
+
+        块输出进位：
+
+        \[
+        C_8 = G_7 + P_7G_6 + P_7P_6G_5 + P_7P_6P_5G_4 + P_7P_6P_5P_4C_4
+        \]
+
+        但这个 \(C_8\) 在分层CLA结构中**不由块1自己串行产生后传给块2**，而是由第二级LCU用块生成/传播信号并行算出。块1内部仍然可以计算本地 \(C_8\) 用于验证，但片间进位以LCU输出为准。
+
+        各位和：
+
+        \[
+        S_i = P_i \oplus C_i
+        \]
+
+        ---
+
+        ## 五、连接关系总结
+
+        ```
+                C0
+                 │
+            ┌────▼────┐   G0*,P0*   ┌─────────────┐
+            │ 4位CLA  │────────────►│             │
+            │ 块0     │◄────C4──────│             │
+            └────┬────┘             │   第二级    │
+                 │ S[3:0]           │   超前进位  │
+            ┌────▼────┐   G1*,P1*   │   逻辑 LCU  │
+            │ 4位CLA  │────────────►│             │
+            │ 块1     │◄────C8──────│             │
+            └────┬────┘             │             │
+                 │ S[7:4]           │             │
+            ┌────▼────┐   G2*,P2*   │             │
+            │ 4位CLA  │────────────►│             │
+            │ 块2     │◄────C12─────│             │
+            └────┬────┘             │             │
+                 │ S[11:8]          │             │
+            ┌────▼────┐   G3*,P3*   │             │
+            │ 4位CLA  │────────────►│             │
+            │ 块3     │◄────C12─────┘             │
+            └────┬────┘   （C16由LCU或块3产生）   │
+                 │ S[15:12]                        │
+                 ▼                                 │
+                C16 ◄──────────────────────────────┘
+        ```
+
+        更准确地说：
+
+        - 4个4位CLA各自接收 \(C_0, C_4, C_8, C_{12}\)
+        - 每个CLA向LCU提供 \(G_i^*, P_i^*\)
+        - LCU并行产生 \(C_4, C_8, C_{12}, C_{16}\)
+        - 每个CLA内部并行产生本块内的 \(C_1,C_2,C_3\) 等局部进位
+        - 和位由各CLA内部的 \(S_i = P_i \oplus C_i\) 产生
+
+        ---
+
+        ## 六、延迟分析
+
+        ### 串行方案（4个4位CLA级联，无第二级LCU）
+        块0算出C4 → 块1算出C8 → 块2算出C12 → 块3算出C16，块间是行波，延迟约为：
+
+        \[
+        t_{CLA4} \times 4
+        \]
+
+        ### 分层超前进位方案
+        1. 所有块同时计算位 \(G_i,P_i\)：1级门延迟
+        2. 所有块同时计算块 \(G_i^*,P_i^*\)：约2级门延迟
+        3. LCU并行计算 \(C_4,C_8,C_{12},C_{16}\)：约2级门延迟
+        4. 各块内部用已到的块进位计算局部进位和和位：约2级门延迟
+
+        总延迟大致为：
+
+        \[
+        t_{位G/P} + t_{块G*/P*} + t_{LCU} + t_{块内进位/和}
+        \]
+
+        远小于4个4位CLA串行的延迟，但大于单个4位CLA。这就是**两级超前进位**的折中。
+
+        ---
+
+        ## 七、关键注意点
+
+        1. **块传播信号必须是 \(P_i = A_i \oplus B_i\)**，不能用 \(A_i + B_i\)，否则块传播含义不同，进位公式不成立。
+        2. **块生成信号**：
+           \[
+           G^* = G_3 + P_3G_2 + P_3P_2G_1 + P_3P_2P_1G_0
+           \]
+           不能简单写成 \(G_3 + G_2 + G_1 + G_0\)。
+        3. **LCU产生的C4要送回块0吗？**  
+           不需要。块0的输入进位是C0，C4是块0的输出进位，送给块1。LCU产生C4是为了让块1不必等块0的进位链，但块1内部仍需要C4作为输入。
+        4. **C16可以由LCU直接产生**，也可以由块3内部产生；分层结构中通常由LCU产生以保证并行性。
+        5. **这不是“4个全加器”的问题**，而是“4个4位CLA + 1个LCU”的两级层次结构。若没有LCU，4个4位CLA级联只是行波进位，不是16位超前进位。
+
+        ---
+
+        ## 八、一句话总结
+
+        **4个4位CLA + 第二级超前进位逻辑（LCU）**：每个4位CLA输出块生成 \(G^*\) 和块传播 \(P^*\)，LCU用这4组信号并行算出 \(C_4,C_8,C_{12},C_{16}\)，再分别送入4个CLA的进位输入端，从而构成16位两级超前进位加法器。
+
+        * verilog 代码
+
+            下面给出一个**可综合、参数化风格**的 Verilog 实现：4个4位CLA + 第二级LCU组成16位两级超前进位加法器。代码分为：
+
+            1. `cla4`：4位超前进位加法器，额外输出块生成/传播信号 `Gg, Pg`
+            2. `lcu16`：第二级超前进位逻辑，产生 `C4,C8,C12,C16`
+            3. `cla16`：顶层，例化4个`cla4`和1个`lcu16`
+
+            ---
+
+            ## 1. 4位CLA模块
+
+            ```verilog
+            // 4-bit Carry Lookahead Adder
+            // 输入: a[3:0], b[3:0], cin
+            // 输出: sum[3:0], cout, Gg(块生成), Pg(块传播)
+            module cla4 (
+                input  wire [3:0] a,
+                input  wire [3:0] b,
+                input  wire       cin,
+                output wire [3:0] sum,
+                output wire       cout,
+                output wire       Gg,   // block generate
+                output wire       Pg    // block propagate
+            );
+
+                wire [3:0] G, P;
+                wire [4:0] C;
+
+                assign G = a & b;
+                assign P = a ^ b;
+
+                assign C[0] = cin;
+
+                // 块内超前进位
+                assign C[1] = G[0] | (P[0] & C[0]);
+                assign C[2] = G[1] | (P[1] & G[0]) | (P[1] & P[0] & C[0]);
+                assign C[3] = G[2] | (P[2] & G[1]) | (P[2] & P[1] & G[0])
+                                   | (P[2] & P[1] & P[0] & C[0]);
+                assign C[4] = G[3] | (P[3] & G[2]) | (P[3] & P[2] & G[1])
+                                   | (P[3] & P[2] & P[1] & G[0])
+                                   | (P[3] & P[2] & P[1] & P[0] & C[0]);
+
+                assign sum  = P ^ C[3:0];
+                assign cout = C[4];
+
+                // 块生成/传播，供第二级LCU使用
+                assign Gg = G[3] | (P[3] & G[2]) | (P[3] & P[2] & G[1])
+                                 | (P[3] & P[2] & P[1] & G[0]);
+                assign Pg = P[3] & P[2] & P[1] & P[0];
+
+            endmodule
+            ```
+
+            ---
+
+            ## 2. 第二级超前进位逻辑 LCU
+
+            ```verilog
+            // 第二级超前进位逻辑：由4组块生成/传播并行产生 C4,C8,C12,C16
+            module lcu16 (
+                input  wire       cin,   // C0
+                input  wire [3:0] Gg,    // Gg[0]~Gg[3] 对应块0~块3
+                input  wire [3:0] Pg,    // Pg[0]~Pg[3] 对应块0~块3
+                output wire       C4,
+                output wire       C8,
+                output wire       C12,
+                output wire       C16
+            );
+
+                assign C4  = Gg[0] | (Pg[0] & cin);
+
+                assign C8  = Gg[1] | (Pg[1] & Gg[0])
+                                   | (Pg[1] & Pg[0] & cin);
+
+                assign C12 = Gg[2] | (Pg[2] & Gg[1])
+                                   | (Pg[2] & Pg[1] & Gg[0])
+                                   | (Pg[2] & Pg[1] & Pg[0] & cin);
+
+                assign C16 = Gg[3] | (Pg[3] & Gg[2])
+                                   | (Pg[3] & Pg[2] & Gg[1])
+                                   | (Pg[3] & Pg[2] & Pg[1] & Gg[0])
+                                   | (Pg[3] & Pg[2] & Pg[1] & Pg[0] & cin);
+
+            endmodule
+            ```
+
+            ---
+
+            ## 3. 16位顶层
+
+            ```verilog
+            module cla16 (
+                input  wire [15:0] a,
+                input  wire [15:0] b,
+                input  wire        cin,
+                output wire [15:0] sum,
+                output wire        cout
+            );
+
+                wire [3:0] Gg, Pg;
+                wire       C4, C8, C12, C16;
+                wire       c0_unused, c4_unused, c8_unused, c12_unused;
+
+                // 块0: a[3:0], b[3:0], 输入进位 cin
+                cla4 u_cla4_0 (
+                    .a   (a[3:0]),
+                    .b   (b[3:0]),
+                    .cin (cin),
+                    .sum (sum[3:0]),
+                    .cout(c0_unused),
+                    .Gg  (Gg[0]),
+                    .Pg  (Pg[0])
+                );
+
+                // 块1: a[7:4], b[7:4], 输入进位 C4
+                cla4 u_cla4_1 (
+                    .a   (a[7:4]),
+                    .b   (b[7:4]),
+                    .cin (C4),
+                    .sum (sum[7:4]),
+                    .cout(c4_unused),
+                    .Gg  (Gg[1]),
+                    .Pg  (Pg[1])
+                );
+
+                // 块2: a[11:8], b[11:8], 输入进位 C8
+                cla4 u_cla4_2 (
+                    .a   (a[11:8]),
+                    .b   (b[11:8]),
+                    .cin (C8),
+                    .sum (sum[11:8]),
+                    .cout(c8_unused),
+                    .Gg  (Gg[2]),
+                    .Pg  (Pg[2])
+                );
+
+                // 块3: a[15:12], b[15:12], 输入进位 C12
+                cla4 u_cla4_3 (
+                    .a   (a[15:12]),
+                    .b   (b[15:12]),
+                    .cin (C12),
+                    .sum (sum[15:12]),
+                    .cout(c12_unused),
+                    .Gg  (Gg[3]),
+                    .Pg  (Pg[3])
+                );
+
+                // 第二级超前进位逻辑
+                lcu16 u_lcu16 (
+                    .cin (cin),
+                    .Gg  (Gg),
+                    .Pg  (Pg),
+                    .C4  (C4),
+                    .C8  (C8),
+                    .C12 (C12),
+                    .C16 (C16)
+                );
+
+                assign cout = C16;
+
+            endmodule
+            ```
+
+            ---
+
+            ## 4. 说明
+
+            ### 关键点
+            - `cla4` 内部并行产生 `C1~C4`，同时输出块生成 `Gg` 和块传播 `Pg`。
+            - `lcu16` 用4组 `Gg/Pg` **并行**产生 `C4,C8,C12,C16`，不依赖块0→块1→块2→块3串行进位。
+            - 4个 `cla4` 的 `cin` 分别接 `cin, C4, C8, C12`。
+            - `cout = C16` 由 LCU 直接给出。
+            - `cla4` 的 `cout` 在顶层未使用，因为块间进位由 LCU 统一产生；保留该端口便于单独测试 `cla4`。
+
+            ### 关于 `P = a ^ b`
+            块传播必须用异或：
+            \[
+            P_i = A_i \oplus B_i
+            \]
+            这样 \(S_i = P_i \oplus C_i\) 才成立，且块传播 \(P_g = P_3P_2P_1P_0\) 语义正确。
+
+            ### 延迟结构
+            ```
+            位 G/P  →  块 Gg/Pg  →  LCU 并行产生 C4/C8/C12/C16  →  块内 C1~C3 与 sum
+            ```
+            这是典型的两级超前进位，块间不再行波。
+
+            ---
+
+            ## 5. 简单测试平台（可选）
+
+            ```verilog
+            module tb_cla16;
+                reg  [15:0] a, b;
+                reg         cin;
+                wire [15:0] sum;
+                wire        cout;
+
+                cla16 dut (.a(a), .b(b), .cin(cin), .sum(sum), .cout(cout));
+
+                integer i, j;
+                initial begin
+                    for (i = 0; i < 4; i = i + 1) begin
+                        for (j = 0; j < 4; j = j + 1) begin
+                            a = $random;
+                            b = $random;
+                            cin = $random;
+                            #10;
+                            if ({cout, sum} !== (a + b + cin)) begin
+                                $display("ERROR: a=%h b=%h cin=%b -> cout=%b sum=%h, exp=%h",
+                                         a, b, cin, cout, sum, a + b + cin);
+                                $finish;
+                            end
+                        end
+                    end
+                    $display("All tests passed.");
+                    $finish;
+                end
+            endmodule
+            ```
+
+            ---
+
+            ## 6. 一句话总结
+
+            `cla16 = 4 × cla4 + lcu16`：每个 `cla4` 输出 `Gg/Pg`，`lcu16` 并行产生 `C4/C8/C12/C16` 并送回各块 `cin`，从而构成16位两级超前进位加法器。
+
+        * 对于分块的超前进位加法器，位宽从 4 到 16，到 64，计算时间如果不是按线性增长，那么是按什么增长的？
+
+            对分块超前进位加法器，位宽从 4 → 16 → 64 增长时，**计算时间不是线性增长，而是按“层级数 × 每级门延迟”增长，即大致按 \(O(\log N)\) 或 \(O(\sqrt{N})\) 增长**，具体取决于分块策略和LCU的展开方式。下面分几种典型结构说明。
+
+            ---
+
+            ## 一、先明确“计算时间”指什么
+
+            加法器延迟通常指**最坏情况进位传播路径**，从输入 \(A,B,C_0\) 稳定到所有 \(S_i\) 和 \(C_{out}\) 稳定。它由**逻辑级数**决定，而不是门的总数。
+
+            ---
+
+            ## 二、4位CLA：单级超前进位
+
+            4位CLA的进位公式：
+
+            \[
+            C_4 = G_3 + P_3G_2 + P_3P_2G_1 + P_3P_2P_1G_0 + P_3P_2P_1P_0C_0
+            \]
+
+            用2输入门实现时，延迟约为：
+
+            \[
+            t_{CLA4} \approx t_{G/P} + 2\sim3 \text{ 级与或门}
+            \]
+
+            这是**固定常数级**，与位宽4对应。
+
+            ---
+
+            ## 三、16位：两级超前进位
+
+            结构：4个4位CLA + 1个LCU。
+
+            延迟构成：
+
+            ```
+            第1级：所有位并行算 Gi, Pi           ≈ 1级
+            第2级：4个块并行算 Gg, Pg            ≈ 2级
+            第3级：LCU 并行算 C4,C8,C12,C16      ≈ 2~3级
+            第4级：块内算 C1~C3 和 sum           ≈ 2级
+            ```
+
+            总延迟：
+
+            \[
+            t_{16} \approx t_{位G/P} + t_{块Gg/Pg} + t_{LCU} + t_{块内和}
+            \]
+
+            这是**固定级数**，不随16位线性增加。相比4位CLA，只多了“块Gg/Pg”和“LCU”两级左右。
+
+            ---
+
+            ## 四、64位：三级超前进位
+
+            64位不能只用“4个16位CLA + 一个LCU”就保持固定深度，因为16位块内部已经是两级，块间再用一级LCU，整体是**三级层次**：
+
+            ```
+            第1层：位级 G/P
+            第2层：4位块内 CLA
+            第3层：16位块间 LCU（由4个4位块组成16位）
+            第4层：64位块间 LCU（由4个16位块组成64位）
+            ```
+
+            即：
+
+            ```
+            64位 = 4 × 16位
+            16位 = 4 × 4位
+            4位  = 位级CLA
+            ```
+
+            延迟：
+
+            \[
+            t_{64} \approx t_{位G/P} + t_{4位块Gg/Pg} + t_{16位块Gg/Pg} + t_{LCU64} + t_{块内和}
+            \]
+
+            比16位只多了一级“16位块Gg/Pg”和一级“LCU64”。**不是4倍于16位，而是多约2级逻辑。**
+
+            ---
+
+            ## 五、增长规律：按层级数增长，即 \(O(\log_4 N)\)
+
+            若采用**统一4路分组**：
+
+            | 位宽 | 层次结构 | 层级数（近似） |
+            |---|---|---|
+            | 4 | 1级CLA | 1 |
+            | 16 | 4×4位 + LCU | 2 |
+            | 64 | 4×16位 + LCU | 3 |
+            | 256 | 4×64位 + LCU | 4 |
+
+            因为 \(N = 4^k\)，层级数 \(k = \log_4 N\)。每增加一层，只增加**固定的一级块Gg/Pg + 一级LCU**，所以延迟大致按：
+
+            \[
+            t(N) \approx t_0 + k \cdot t_{level} = t_0 + (\log_4 N)\cdot t_{level}
+            \]
+
+            即 **\(O(\log N)\)**。
+
+            ---
+
+            ## 六、但实际ASIC/FPGA中还有别的约束
+
+            理论上 \(O(\log N)\)，但实际实现中：
+
+            1. **LCU的扇入限制**：  
+               \(C_{16}\) 的公式有5个乘积项，\(C_{64}\) 的公式项数更多。若用2输入门，多输入与-或需要**树形展开**，深度约为 \(O(\log(\text{项数}))\)，而项数随块数增长，所以LCU内部延迟会缓慢增加。
+
+            2. **扇出增加**：  
+               \(C_0\)、\(Gg_i\)、\(Pg_i\) 要驱动更多门，扇出延迟随 \(N\) 增大。
+
+            3. **连线延迟**：  
+               大位宽下互连延迟占比上升，尤其在FPGA中。
+
+            4. **综合工具可能退化为行波**：  
+               如果LCU公式被拆成串行链，实际延迟可能接近 \(O(N)\)，但这是实现问题，不是结构本意。
+
+            因此更准确的说法是：
+
+            - **理想分级CLA**：延迟按 \(O(\log N)\) 增长（以4为底）。
+            - **实际实现**：介于 \(O(\log N)\) 和 \(O(\sqrt{N})\) 之间，受扇入、扇出、连线影响。
+            - **若分组大小固定为4且层数增加**：每翻4倍位宽，只多约2级逻辑。
+
+            ---
+
+            ## 七、对比其他结构
+
+            | 结构 | 延迟增长 |
+            |---|---|
+            | 行波进位加法器 RCA | \(O(N)\)，线性 |
+            | 单级超前进位 CLA | \(O(\log N)\)，但扇入爆炸，大位宽不可实现 |
+            | 分块CLA + 多级LCU | \(O(\log N)\)，层级数 \(\log_4 N\) |
+            | 进位选择加法器 CSLA | \(O(\sqrt{N})\) 左右 |
+            | 进位跳跃加法器 | \(O(\sqrt{N})\) 左右 |
+            | 前缀加法器（Kogge-Stone等） | \(O(\log N)\)，且扇出可控 |
+
+            ---
+
+            ## 八、直接回答
+
+            **分块超前进位加法器的计算时间不是按位宽线性增长，而是按“分组层级数”增长。**  
+            若每级按4路分组，则：
+
+            \[
+            \text{层级数} = \log_4 N
+            \]
+
+            延迟大致为：
+
+            \[
+            t(N) \approx t_{\text{位G/P}} + (\log_4 N)\cdot t_{\text{每级块G/P + LCU}} + t_{\text{末级和}}
+            \]
+
+            所以从4→16→64：
+
+            - 4位：约1级CLA
+            - 16位：约2级（4位块 + LCU16）
+            - 64位：约3级（4位块 + LCU16 + LCU64）
+
+            **每翻4倍位宽，只多约一级块Gg/Pg和一级LCU，延迟按 \(O(\log N)\) 增长，而不是线性增长。**
+
+        * 这像是增加了树的深度
+
+            对，你这个直觉非常准确。**分块超前进位加法器的本质，就是一棵进位树的层次展开**，位宽增长对应树深度增加，而不是进位链长度线性增加。
+
+            ---
+
+            ## 一、为什么说它像“树的深度”
+
+            以4路分组为例：
+
+            ```
+            64位
+            ├── 16位块0
+            │   ├── 4位块0
+            │   ├── 4位块1
+            │   ├── 4位块2
+            │   └── 4位块3
+            ├── 16位块1
+            │   └── ...
+            ├── 16位块2
+            └── 16位块3
+            ```
+
+            每一层做同一件事：
+
+            1. 下层块输出 `Gg/Pg`（这棵子树的“生成/传播”摘要）
+            2. 上层LCU用这些摘要**并行**算出本层块间进位
+            3. 进位再送回下层块内部使用
+
+            所以：
+
+            - **叶子**：位级 \(G_i,P_i\)
+            - **中间节点**：块级 \(Gg,Pg\)
+            - **根**：最高层LCU产生全局进位
+            - **深度**：\(\log_4 N\)
+
+            延迟 = **树高 × 每层固定延迟**，即 \(O(\log N)\)。
+
+            ---
+
+            ## 二、和“行波”对比：行波是一条链，分块CLA是一棵树
+
+            | 结构 | 图形 | 延迟 |
+            |---|---|---|
+            | 行波进位 | 一条长链：\(C_0\to C_1\to\cdots\to C_N\) | \(O(N)\) |
+            | 分块CLA | 一棵树：叶子\(G/P\)→块\(Gg/Pg\)→LCU→… | \(O(\log N)\) |
+
+            行波是“链的深度 = 位宽”，分块CLA是“树的深度 = 分组层数”。
+
+            ---
+
+            ## 三、但要注意：这棵树不是二叉树，是“多叉树 + 每层做与或展开”
+
+            每层LCU做的事情是：
+
+            \[
+            C_{k+1} = G_k^* + P_k^*C_k
+            \]
+
+            展开后：
+
+            \[
+            C_m = G_{m-1}^* + P_{m-1}^*G_{m-2}^* + \cdots + P_{m-1}^*\cdots P_0^*C_0
+            \]
+
+            这是一个**多输入与-或表达式**，在门级实现时：
+
+            - 理想多输入门：1级与 + 1级或
+            - 2输入门：需要树形展开，深度约 \(O(\log(\text{项数}))\)
+
+            所以严格说，每层LCU内部还有一棵**小树**（与门树/或门树），整体是：
+
+            ```
+            大树：块层次树，深度 log_4 N
+            每层节点内：与-或展开小树，深度 log(块数)
+            ```
+
+            ---
+
+            ## 四、更准确的时间模型
+
+            \[
+            t(N) \approx t_{\text{位}G/P} + \sum_{l=1}^{\log_4 N} \left( t_{Gg/Pg}^{(l)} + t_{LCU}^{(l)} \right) + t_{\text{末级和}}
+            \]
+
+            其中：
+
+            - \(t_{Gg/Pg}^{(l)}\)：第 \(l\) 层块生成/传播的与或树延迟
+            - \(t_{LCU}^{(l)}\)：第 \(l\) 层LCU的与或展开延迟
+
+            若每层分组数固定为4，则每层LCU项数固定（最多5项），每层延迟是**常数**，总延迟：
+
+            \[
+            t(N) = t_0 + (\log_4 N)\cdot t_{\text{level}} = O(\log N)
+            \]
+
+            ---
+
+            ## 五、这和前缀加法器（Kogge-Stone等）的关系
+
+            其实**分块CLA + 多级LCU**和**并行前缀加法器**是同一思想的不同实现：
+
+            | 结构 | 树形 |
+            |---|---|
+            | 分块CLA + LCU | 显式分层，每层4路分组，LCU做块间展开 |
+            | Kogge-Stone | 隐式前缀树，每级跨度翻倍，深度 \(\log_2 N\) |
+            | Brent-Kung | 前缀树，深度 \(2\log_2 N - 1\)，面积小 |
+            | Han-Carlson | 混合，折中 |
+
+            它们都是**用树深度换进位链长度**，延迟都是 \(O(\log N)\) 级别。
+
+            ---
+
+            ## 六、一句话总结
+
+            **是的，分块超前进位加法器就是一棵进位树：**
+
+            - 叶子是位级 \(G/P\)
+            - 中间节点是块级 \(Gg/Pg\)
+            - 每层LCU并行合并子树摘要
+            - 位宽4→16→64，对应树深1→2→3
+            - 延迟按 **树深 \(O(\log_4 N)\)** 增长，而不是按位宽线性增长
+
+            所以你的直觉“像是增加了树的深度”完全正确——它本质上就是**用层次化的树结构，把进位链的线性延迟转化为对数深度延迟**。
+
+        * 块生成信号和块传播信号是怎么推导出来的？
+
+            块生成信号 \(G^*\) 和块传播信号 \(P^*\) 的推导，本质是**把一个4位块整体看成一个“超级位”**，然后套用位级全加器的生成/传播定义。下面从位级出发，一步步推。
+
+            ---
+
+            ## 一、先回顾位级生成/传播
+
+            对第 \(i\) 位：
+
+            \[
+            G_i = A_i B_i
+            \]
+            \[
+            P_i = A_i \oplus B_i
+            \]
+
+            进位递推：
+
+            \[
+            C_{i+1} = G_i + P_i C_i
+            \]
+
+            含义：
+
+            - \(G_i=1\)：本位**一定生成**进位，与输入进位无关。
+            - \(P_i=1\)：若输入进位为1，本位**一定传播**进位到输出。
+
+            ---
+
+            ## 二、把4位块看成一个整体
+
+            块内位 \(0,1,2,3\)，输入进位 \(C_0\)，输出进位 \(C_4\)。
+
+            展开块内进位：
+
+            \[
+            C_1 = G_0 + P_0C_0
+            \]
+
+            \[
+            C_2 = G_1 + P_1C_1 = G_1 + P_1G_0 + P_1P_0C_0
+            \]
+
+            \[
+            C_3 = G_2 + P_2C_2 = G_2 + P_2G_1 + P_2P_1G_0 + P_2P_1P_0C_0
+            \]
+
+            \[
+            C_4 = G_3 + P_3C_3 = G_3 + P_3G_2 + P_3P_2G_1 + P_3P_2P_1G_0 + P_3P_2P_1P_0C_0
+            \]
+
+            整理成：
+
+            \[
+            C_4 = \underbrace{(G_3 + P_3G_2 + P_3P_2G_1 + P_3P_2P_1G_0)}_{G^*} + \underbrace{(P_3P_2P_1P_0)}_{P^*}C_0
+            \]
+
+            所以：
+
+            \[
+            \boxed{C_4 = G^* + P^*C_0}
+            \]
+
+            其中：
+
+            \[
+            \boxed{G^* = G_3 + P_3G_2 + P_3P_2G_1 + P_3P_2P_1G_0}
+            \]
+
+            \[
+            \boxed{P^* = P_3P_2P_1P_0}
+            \]
+
+            ---
+
+            ## 三、\(G^*\) 的物理含义
+
+            \[
+            G^* = G_3 + P_3G_2 + P_3P_2G_1 + P_3P_2P_1G_0
+            \]
+
+            逐项解释：
+
+            | 项 | 含义 |
+            |---|---|
+            | \(G_3\) | 第3位自己生成进位，直接传到 \(C_4\) |
+            | \(P_3G_2\) | 第2位生成进位，第3位传播它 |
+            | \(P_3P_2G_1\) | 第1位生成进位，第2、3位都传播它 |
+            | \(P_3P_2P_1G_0\) | 第0位生成进位，第1、2、3位都传播它 |
+
+            所以 \(G^*=1\) 当且仅当**块内某一位生成进位，并且它能一路传到块输出**。即：
+
+            > **\(G^*=1\)：本块一定向 \(C_4\) 输出进位，与 \(C_0\) 无关。**
+
+            这就是“块生成”。
+
+            ---
+
+            ## 四、\(P^*\) 的物理含义
+
+            \[
+            P^* = P_3P_2P_1P_0
+            \]
+
+            \(P^*=1\) 当且仅当块内**每一位都传播**。此时：
+
+            \[
+            C_4 = G^* + 1\cdot C_0
+            \]
+
+            若 \(G^*=0\)，则 \(C_4=C_0\)，即输入进位被完整传到输出。
+
+            > **\(P^*=1\)：若 \(C_0=1\)，则 \(C_4=1\)；本块把输入进位完整传播到输出。**
+
+            这就是“块传播”。
+
+            注意：\(P^*=1\) 不表示块一定输出1，只表示“输入进位能传到输出”。若 \(G^*=1\)，则不管 \(C_0\) 如何，\(C_4=1\)。
+
+            ---
+
+            ## 五、为什么 \(P^*\) 是“与”而不是“或”
+
+            位传播 \(P_i=1\) 表示“若 \(C_i=1\)，则 \(C_{i+1}=1\)”。要让 \(C_0\) 一路传到 \(C_4\)，必须：
+
+            - 第0位传播：\(P_0=1\)
+            - 第1位传播：\(P_1=1\)
+            - 第2位传播：\(P_2=1\)
+            - 第3位传播：\(P_3=1\)
+
+            四个条件**同时满足**，所以是**与**：
+
+            \[
+            P^* = P_3P_2P_1P_0
+            \]
+
+            而 \(G^*\) 是“某一位生成且后面都传播”，是**或**的关系（任一条路径成立即可），所以是各项相或。
+
+            ---
+
+            ## 六、更一般的递推推导（便于扩展到任意块宽）
+
+            定义块内前缀：
+
+            \[
+            G^*_{[i:j]}, P^*_{[i:j]}
+            \]
+
+            表示位 \(j\) 到 \(i\) 这个子块的生成/传播。递推合并两个相邻子块：
+
+            若左块为 \((G_L^*, P_L^*)\)，右块为 \((G_R^*, P_R^*)\)，且右块在左块高位侧，则合并后：
+
+            \[
+            G^* = G_R^* + P_R^*G_L^*
+            \]
+
+            \[
+            P^* = P_R^*P_L^*
+            \]
+
+            这个公式和位级 \(C_{i+1}=G_i+P_iC_i\) 完全同构。反复合并：
+
+            \[
+            (G_0^*,P_0^*)=(G_0,P_0)
+            \]
+
+            \[
+            G^*_{[1:0]} = G_1 + P_1G_0,\quad P^*_{[1:0]}=P_1P_0
+            \]
+
+            \[
+            G^*_{[2:0]} = G_2 + P_2G^*_{[1:0]},\quad P^*_{[2:0]}=P_2P^*_{[1:0]}
+            \]
+
+            \[
+            G^*_{[3:0]} = G_3 + P_3G^*_{[2:0]},\quad P^*_{[3:0]}=P_3P^*_{[2:0]}
+            \]
+
+            展开即得：
+
+            \[
+            G^* = G_3 + P_3G_2 + P_3P_2G_1 + P_3P_2P_1G_0
+            \]
+
+            \[
+            P^* = P_3P_2P_1P_0
+            \]
+
+            ---
+
+            ## 七、和LCU公式的对应
+
+            有了块级 \(G_i^*,P_i^*\)，块间进位就是同样的递推：
+
+            \[
+            C_4 = G_0^* + P_0^*C_0
+            \]
+
+            \[
+            C_8 = G_1^* + P_1^*C_4 = G_1^* + P_1^*G_0^* + P_1^*P_0^*C_0
+            \]
+
+            \[
+            C_{12} = G_2^* + P_2^*C_8 = G_2^* + P_2^*G_1^* + P_2^*P_1^*G_0^* + P_2^*P_1^*P_0^*C_0
+            \]
+
+            \[
+            C_{16} = G_3^* + P_3^*C_{12} = G_3^* + P_3^*G_2^* + P_3^*P_2^*G_1^* + P_3^*P_2^*P_1^*G_0^* + P_3^*P_2^*P_1^*P_0^*C_0
+            \]
+
+            这就是第二级LCU的公式，和位级展开完全同构，只是把 \(G_i,P_i\) 换成了 \(G_i^*,P_i^*\)。
+
+            ---
+
+            ## 八、一句话总结
+
+            块生成/传播是把4位块整体看成一个“超级位”：
+
+            \[
+            C_4 = G^* + P^*C_0
+            \]
+
+            - \(G^*\)：块内某位生成且能传到块输出 → **与或展开**
+            - \(P^*\)：块内所有位都传播 → **全部 \(P_i\) 相与**
+
+            推导方法就是**反复展开进位递推 \(C_{i+1}=G_i+P_iC_i\)，把含 \(C_0\) 的项和不含 \(C_0\) 的项分开**，不含 \(C_0\) 的部分就是 \(G^*\)，\(C_0\) 的系数就是 \(P^*\)。
+
 * 有没有什么办法可以知道自己设计的 module 的计算时间是否随位宽线性增长？
 
     你的怀疑是对的。你写的那个 `generate for` 版本，在综合之后**大概率就是行波进位（Ripple Carry）结构**，而不是超前进位。原因在于：`assign c[i+1] = g[i] | (p[i] & c[i]);` 这条语句里，`c[i+1]` 直接依赖 `c[i]`，综合工具会把它们串成一条链，信号必须一级一级传下去，延迟自然随位宽线性增长。
@@ -6498,6 +6934,50 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 #### 多位分组超前进位加法器
 
 ### verilator
+
+* 所以说，如果没有时钟，就没法用 gtkwave 了吧？
+
+    不是的，**没有时钟照样可以用 GTKWave 看波形**，这是个常见的误解。GTKWave 只是打开 VCD 文件、按时间轴画信号变化的工具，它不关心"有没有时钟"，只关心 VCD 里有没有记录信号值随时间的变化。
+
+    ### 组合逻辑为什么也能有波形
+
+    关键在于：**波形的时间轴由你在 C++ 测试台里传给 `dump()` 的时间戳决定，而不是由时钟决定**。哪怕模块里完全没有 `clk`，你只要在每次给输入、调用 `eval()` 之后调用 `tfp->dump(sim_time++)`，VCD 里就会记录下每个时刻的 `a`、`b`、`y` 值，GTKWave 打开后就能画出阶梯状跳变。
+
+    回看你上一轮的异或测试台，它其实**已经能出波形**了——只要编译时加了 `--trace`、代码里调用了 `tfp->dump()`，`xor_gate.vcd` 就会被生成，`gtkwave xor_gate.vcd` 就能看到 `a`、`b`、`y` 在 4 个时间步上的跳变。整个过程没有任何时钟信号参与。
+
+    ### 组合逻辑波形和时序逻辑波形的区别
+
+    | | 时序逻辑（带时钟） | 组合逻辑（无时钟） |
+    |---|---|---|
+    | 时间轴的"节拍" | 由你手动翻转 `clk` 推动 | 由你给输入、递增 `sim_time` 推动 |
+    | 波形上看到什么 | 时钟边沿 + 沿后输出更新 | 每次输入变化后输出立即跳变 |
+    | `sim_time` 的物理意义 | 通常对应半个/一个时钟周期 | 只是一个递增的序号，没有真实时间含义 |
+
+    所以组合逻辑的波形时间轴往往看起来"很抽象"——比如 0、1、2、3 四个时刻分别对应四种输入组合，GTKWave 里横轴单位是仿真时间步，不是纳秒。但这不影响你看清"输入变了，输出跟着变"的因果关系。
+
+    ### 一个容易混淆的点
+
+    有人觉得"没有时钟就没法看波形"，可能是因为在真实硬件或某些仿真器里，波形采样是按时钟边沿触发的。但 Verilator + VCD 的机制是**事件驱动的记录**：`dump()` 被调用一次，就记一帧当前所有信号值。你什么时候调 `dump()` 完全由 C++ 代码决定，跟设计里有没有时钟无关。
+
+    ### 想让组合逻辑波形更"像样"的小技巧
+
+    如果你希望波形横轴看起来更像真实时间，可以在每次输入变化后多 `dump()` 几步、或者让 `sim_time` 跳跃式递增，制造出"输入保持一段时间再变"的效果。例如：
+
+    ```cpp
+    // 每种输入组合保持 10 个时间单位
+    for (int i = 0; i < 4; i++) {
+        top->a = inputs[i][0];
+        top->b = inputs[i][1];
+        top->eval();
+        for (int t = 0; t < 10; t++) {
+            tfp->dump(sim_time++);
+        }
+    }
+    ```
+
+    这样 GTKWave 里每个输入组合会占一段宽度，跳变位置更清晰。但这纯粹是显示上的处理，组合逻辑本身并不需要"保持时间"才能正确工作。
+
+    总结一句：**波形记录和时钟无关，只和 `dump()` 调用有关**。没有时钟的组合逻辑，只要测试台里调了 `dump()`，GTKWave 就能看。
 
 * verilator usage introduction
 
@@ -6980,6 +7460,173 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
 ### verilog 语法
 
+* verilog 里定义多个变量比较麻烦，有没有定义数组的方式
+    wire cout0, cout1, cout2;
+
+    在 Verilog 中，有几种方式可以定义一组相关的信号，避免一个个声明：
+
+    ## 1. 使用 wire/reg 数组（向量）
+
+    ```verilog
+    wire [3:0] cout;   // cout[0], cout[1], cout[2], cout[3]
+    ```
+    注意这是**位向量**，`cout[0]` 是 1 bit。这其实就是最常用的方式，等价于声明了 4 根独立的 wire，只是打包在一起。
+
+    ```verilog
+    wire [2:0] cout;   // cout[0], cout[1], cout[2]
+    ```
+
+    ## 2. 多维数组（Verilog-2001 支持）
+
+    ```verilog
+    wire [7:0] cout [0:3];   // 4 个 8-bit 信号：cout[0]...cout[3]，每个是 8 bit
+    ```
+
+    ## 3. 用 generate 批量例化
+
+    如果每根 wire 接的是同一个模块的不同实例：
+
+    ```verilog
+    genvar i;
+    generate
+      for (i = 0; i < 3; i = i + 1) begin : gen_cout
+        wire cout;
+        // 例化子模块
+        my_module u (.cout(cout));
+      end
+    endgenerate
+    ```
+    这样每个 `cout` 在各自 generate block 里独立命名，互不冲突。
+
+    ## 4. 用 SystemVerilog（推荐）
+
+    ```verilog
+    wire cout [3];          // unpacked array
+    wire logic [3:0] cout;  // packed
+    ```
+
+    ## 实际建议
+
+    你原来写：
+    ```verilog
+    wire cout0, cout1, cout2;
+    ```
+    直接改成：
+    ```verilog
+    wire [2:0] cout;
+    // 使用 cout[0], cout[1], cout[2]
+    ```
+
+    这是最简洁、最标准的做法，综合后完全等价，只是代码更清爽。唯一要注意的是：**位向量不能跨模块端口单独传递**（端口只能传整个向量或单独 bit，这没问题），以及在 `always` 里赋值要用 `reg` 类型（或 SV 的 `logic`）。
+
+    * wire [2:0] cout; 这样的写法，会不会在综合时，优先使用并排线，而不是独立线？
+
+        不会。`wire [2:0] cout;` 这种写法在综合时**不会**被强制要求使用“并排线”或某种特殊的物理走线方式。它在功能上完全等价于三根独立的 1-bit wire，综合工具会根据实际的电路连接和时序需求来自由决定物理实现。
+
+        ### 为什么不会影响物理走线
+
+        1.  **语法本质是“分组”而非“物理捆绑”**：在 Verilog 中，向量（vector）的声明仅仅是为了在代码层面方便地用一个名字来操作一组相关的信号。它描述的是逻辑上的关系，而不是物理上的布局约束。
+        2.  **综合工具的视角**：综合工具在解析代码后，会将其转化为底层的逻辑门和连线。对于 `cout[2:0]`，工具看到的是三个独立的逻辑节点（net），它们之间除了被命名在同一个向量里之外，并没有任何强制性的物理关联。工具会根据你的逻辑设计（比如每个 bit 分别连接到哪里、时序要求如何）来决定是让它们靠在一起走线，还是为了布通率而将它们分开。
+        3.  **物理实现由后端决定**：真正的“并排走线”与否，是由布局布线（P&R）工具根据芯片或 FPGA 的物理资源、拥塞情况以及时序约束来决定的。RTL 代码里的向量声明本身并不包含“并排布局”的指令。
+
+        ### 唯一相关的特殊情况
+
+        虽然向量本身不强制物理并排，但综合工具可能会因为**逻辑功能的相似性**而做一些优化。例如，如果你用向量定义了一组结构完全相同的寄存器或选择器，一些高级综合工具（如 Design Compiler）可能会将它们推断为“多比特（Multibit）”库单元。这种库单元在物理上可能确实是紧密排列的，目的是为了共享面积、降低功耗和改善时钟偏移。但这属于工具自动推断的优化结果，而不是 `wire` 向量声明本身的强制要求，且主要针对寄存器或三态单元，而非纯组合逻辑的普通 `wire`。
+
+        所以，放心使用 `wire [2:0] cout;` 即可，它是最简洁且标准的写法，不会对你的物理设计施加额外的限制。
+
+* verilog 中，位宽是修饰`input / output`的，不是修饰变量的
+
+    ```verilog
+    input [31:0] in_1, in_2;  // OK, 可以一行定义多个变量
+    input [31:0] in_1, [15:0] in_2;  // Error, 位宽不是用来修饰变量的
+    input wire in_1, in_2;  // OK, input 和 wire 可以写在一起
+    input wire in_1, wire in_2;  // Error, 与位宽的情况类似，wire 不是用来修饰变量的
+    ```
+
+    ```verilog
+    input wire in_1, in_2;  // OK
+
+    input in_1, in_2;
+    wire in_1, in_2;  // OK, wire / reg 可以与 innput / output 写在不同行
+    ```
+
+* `8'bZ0 = 8'bZZZZ_ZZZ0`
+
+* verilog 中，wire [7:0] A; wire [3:0] B; 我想让 B 赋值给 A 的高 4 位，怎么办？
+
+    在 Verilog 中，有几种方式可以把 `B` 赋值给 `A` 的高 4 位：
+
+    ## 方法 1：位选 + 拼接（最常用）
+
+    ```verilog
+    assign A[7:4] = B;
+    ```
+
+    低 4 位可以根据需要赋其他值，比如：
+
+    ```verilog
+    assign A = {B, 4'b0000};   // 高4位=B，低4位=0
+    assign A = {B, A[3:0]};    // 高4位=B，低4位保持原值（注意不能这样写，会组合环）
+    ```
+
+    ⚠️ 注意：`assign A = {B, A[3:0]};` 这种写法会形成组合逻辑环，**不行**。如果低 4 位要保留，应该拆成不同驱动或者用寄存器：
+
+    ```verilog
+    // 如果 A 是 wire，低 4 位必须由其他地方驱动
+    wire [3:0] low_part;
+    assign A = {B, low_part};
+    ```
+
+    ## 方法 2：直接在 always 块中赋值（A 需要是 reg）
+
+    ```verilog
+    reg [7:0] A;
+    wire [3:0] B;
+
+    always @(*) begin
+        A[7:4] = B;
+        // A[3:0] 保持或赋其他值
+    end
+    ```
+
+    ## 方法 3：拼接赋值
+
+    ```verilog
+    assign A = {B, A_low};  // A_low 是低 4 位来源
+    ```
+
+    ## 关键点
+
+    - `wire` 类型**不能**在 `always` 块里赋值，只能用 `assign` 连续赋值。
+    - 如果 A 是 `wire` 且要部分赋值（只赋高 4 位），低 4 位必须有其他驱动源，否则是悬空（z）。
+    - 如果低 4 位想保持"上一拍的值"，A 必须是 `reg` 并在 `always` 块里只更新 `A[7:4]`：
+
+    ```verilog
+    reg [7:0] A;
+    always @(posedge clk) begin
+        A[7:4] <= B;   // 低4位保持不变
+    end
+    ```
+
+    **最推荐**：如果只是单纯把 B 放到 A 高 4 位，用 `assign A[7:4] = B;` 最简洁清晰。
+
+* 只有最左值的 x / z 会被扩展
+
+    example:
+
+    ```verilog
+    reg [7:0]V
+    initial begin
+        V = 8'b0;  // 8'b0000_0000
+        V = 8'b1;  // 8'b0000_0001
+        V = 8'bX;  // 8'bXXXX_XXXX
+        V = 8'BZX;  // 8'bZZZZ_ZZZX
+        V = 8'BXXZZ;  // 8'BXXXX_XXZZ
+        V = 8'b1x;  // 8'b0000_001X
+    end
+    ```
+
 * 用户定义的原语（user defined primitives, udp）
 
     利用 udp 用户可以定义自己设计的基本逻辑元件。
@@ -7076,6 +7723,193 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
 #### always, initial
 
+* always @(sl or a or b)
+
+    表示只要 sl 或 a 或 b，其中有一个变化时，就执行下面的语句。
+
+* initial 语句
+
+    * example 1
+
+        使用 begin ... end ...，无延迟顺序执行。
+
+        ```verilog
+        reg x, y;
+        reg [1:0] z, w;
+
+        initial
+        begin
+            x = 1'b0;
+            y = 1'b1;
+            z = {x, y};
+            w = {y, x};
+        end
+        ```
+
+    * example 2
+
+        使用 begin ... end ...，带延迟顺序执行
+
+        ```verilog
+        reg x, y;
+        reg [1:0] z, w;
+        initial
+        begin
+            x = 1'b0;
+            # 5 y = 1'b1;
+            # 10 z = {x, y};
+            # 20 w = {y, z};
+        end
+        ```
+
+    * example 3
+    
+        使用 fork ... join ...，带延迟并行执行。
+
+        ```verilog
+        reg x, y;
+        reg [1:0] z, w;
+
+        initial
+        fork
+            x = 1'b0;
+            # 5 y = 1'b1;
+            # 10 z = {x, y};
+            # 20 w = {y, x};
+        join
+        ```
+
+* always or
+
+    由关键词 or 连接的多个事件名或者信号名组成的列表称为敏感列表。or 被用来表示这种关系，或者使用 , 来代替。
+
+    1. example 1:
+
+        有异步复位的电平敏感锁存器。
+
+        ```verilog
+        always @ (reset or clock or d)
+        begin
+            if (reset)  // 若 reset 信号为高，把 q 置零
+                q = 1'b0;
+            else if (clock)  // 若 clock 信号为高，锁存输入信号 d
+                q = d;
+        end
+        ```
+
+    2. example 2:
+
+        使用逗号的敏感列表，等价于 or
+
+        ```verilog
+        always @ (reset, clock, d)
+        begin
+            if (reset)
+                q = 1'b0;
+            else if (clock)
+                q = d;
+        end
+        ```
+
+        用 reset 异步下降沿复位，clock 正跳变沿触发的 D 寄存器。
+
+        ```verilog
+        always @ (posedge clk, negedge reset)
+        if (!reset)
+            q <= 0;
+        else
+            q <=d;
+        ```
+
+    * `always @#`, `always @(*)` 表示对其后面语句块中所有输入变量的变化都是敏感的
+
+        ```verilog
+        always @ (a or b or c or d or e or f or g or h or p or m)
+        begin
+            out1 = a ? b + c : d + e;
+            out2 = f ? g + h : p + m;
+        end
+
+
+        always @ (*)
+        begin
+            out1 = a ? b + c : d + e;
+            out2 = f ? g + h : p + m;
+        end
+        ```
+
+    * 电平敏感时序控制
+
+        后面的语句和语句块需要等待某个条件为真才能执行。
+
+        ```verilog
+        always
+            wait (count_enable)  # 20 count = count + 1;
+        ```
+
+        若`count_enable`为 0，则不执行后面的语句。否则在 20 个时间单位后执行`count = count + 1;`。如果`count_enable`始终为 1，那么`count`每过 20 个时间单位加 1
+
+* 结构说明语句
+
+    一个模块中可以有多个 initial 和 always 块。每个 initial 和 always 语句在仿真的一开始同时立即开始执行。
+
+    * initial
+
+        ```verilog
+        initial
+        begin
+            statement_1;
+            statement_2;
+            ...
+            statement_n;
+        end
+        ```
+
+        initial 语句不占用仿真时间，即在 0 ns 内，完成初始化工作。
+
+        example:
+
+        ```verilog
+        initial
+        begin
+            inputs = 'b000000;  // 初始时刻为 0
+            # 10 inputs = 'b011001;
+            # 10 inputs = 'b011011;
+            # 10 inputs = 'b011000;
+            # 10 inputs = 'b001000;
+        end
+        ```
+
+    * always
+
+        ```verilog
+        always  # half_period areg = ~areg;
+        ```
+
+        生成一个周期为 peroid (= 2 * half_period) 的无限延续的信号波形。常用这种方法来描述时钟信号，并作为激励信号来测试所设计的电路。
+
+        ```verilog
+        reg[7:0] counter;
+        reg tick;
+        always @(posedge areg)
+        begin
+            tick = ~tick;
+            counter = counter + 1;
+        end
+        ```
+
+        ```verilog
+        always @(posedge clock or posedge reset)
+        begin
+            ...
+        end
+
+        always @(a or b or c)  // 电平触发，只要 a, b, c 发生变化，就执行 always 块
+        begin
+            ...
+        end
+        ```
+
 * always 语句似乎边沿触发用得很多，但是脉冲触发用得很少
 
     你的观察是对的：在 RTL 设计中，边沿触发（`posedge`/`negedge`）确实占绝对主流，而电平触发（你所说的“脉冲触发”，即电平敏感或透明锁存器）用得很少。这背后有几个层面的原因。
@@ -7168,6 +8002,63 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
         你说的“高电平采样、下降沿更新”**就是负边沿 D 触发器的内部主从行为**，不是一种独立的脉冲触发类型。Verilog 用 `always @(negedge clk)` 就能描述它，综合工具会生成对应的负边沿触发器。它用得少，主要是因为同步设计偏好统一上升沿、Verilog 没有专门的混合敏感语法，以及这种描述容易和锁存器行为混淆。
 
 #### 块语句: begin ... end, fork ... join
+
+* 命令块 named block
+
+    特点：
+
+    1. 命令块可以声明局部变量
+
+    2. 命名块是设计层次的一部分，命名块中声明的变量可以通过层次名引用进行访问
+
+    3. 命令块可以被禁用，例如停止其执行
+
+    example:
+
+    1. 命名块的层次名引用
+
+        ```verilog
+        module top;
+        initial
+        begin: block1
+            integer i;  // 静态局部变量，top.block1.i
+            ...
+        end
+
+        initial
+        fork: block2
+            reg i;  // top.block2.i
+            ...
+        join
+        ```
+
+    2. disable 中止命名块执行
+
+        和 C 语言的 break 比较像。
+
+        example:
+
+        ```verilog
+        reg [15:0] flag;
+        integer i;
+
+        initial
+        begin
+            flag = 16'b0010_0000_0000_0000;
+            i = 0;
+            begin: block1
+                while (i < 16)
+                begin
+                    if (flag[i])
+                    begin
+                        $display("encountered a true bit at element number %d", i);
+                        disable block1;  // 发现 1 后，提前中止
+                    end
+                    i = i + 1;
+                end
+            end
+        end
+        ```
 
 * 赋值语句和块语句
 
@@ -7301,6 +8192,24 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 		always 块内的语句按顺序执行，always 块又称为过程块。多个 always 块是同时执行的。
 
 #### 条件与循环语句
+
+* case 语句会只执行第一个匹配的语句，然后自动退出 case
+
+* case 语句可以一行写多个条件：
+
+    ```verilog
+    A = 0;
+    B = 0;
+    casex(ADDRESS)
+        5'b00???: A = 1;
+        5'b01???: B = 1;
+        5'b10?00, 5'b11?00:
+            begin
+                A = 1;
+                B = 1;
+            end
+    endcase
+    ```
 
 * case
 
@@ -7798,6 +8707,450 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
 
 #### 系统任务
 
+* 文件输出
+
+    * 打开文件
+
+        ```verilog
+        <file_handler> = $fopen("<file_name>");
+        ```
+
+        $fopen 返回一个多通道描述符（multichannel descriptor）的 32 位值
+
+        多通道描述符中只有一位被设置成 1。
+
+        标准输出的多通道描述符，其最低位被置成 1。标准输出也称为通道 0。标准输出默认是常开的。
+
+        $fopen 的每一次调用打开一个新的通道，并且每次设置新的一位，直到第 30 位。第31 位是保留位。
+
+        example:
+
+        ```verilog
+        // 多通道描述符
+        integer handle1, handle2, handle3;  // 整型数为 32 位
+        // 标准输出是打开的：descriptor = 32'h0000_0001
+        initial begin
+            handle1 = $fopen("file1.out");  // handle1 = 32'h0000_0002 (bit 1 set 1)
+            handle2 = $fopen("file2.out");  // handle2 = 32'h0000_0004 (bit 2 set 1)
+            handle3 = $fopen("file3.out");  // handle3 = 32'h0000_0008 (bit 3 set 1)
+        end
+        ```
+
+    * 写文件
+
+        ```verilog
+        $fdisplay(<file_descriptor>, p1, p2, ..., pn);
+        $fmonitor(<file_descriptor>, p1, p2, ..., pn);
+        $fwrite
+        $fstrobe
+        ```
+
+        * p1, p2, ..., pn 可以是变量、信号名或带引号的字符串
+
+        * 文件描述符是一个多通道描述符，它可以是一个文件句柄或者多个文件句柄按位的组合
+
+        example:
+
+        ```verilog
+        // 所有的句柄已经在前面定义
+        
+        integer desc1, desc2, desc3;
+        initial begin
+            desc1 = handle1 | 1;  // desc1 = 32'h0000_0003
+            $fdisplay(desc1, "display 1");  // 写到文件 file1.out 和标准输出 stdout
+
+            desc2 = handle2 | handle1;  // desc2 = 32'h0000_0006
+            $fdisplay(desc2, "display 2");  // 写到文件 file1.out 和 file2.out
+
+            desc3 = handle3;  // desc3 = 32'h0000_0008
+            $display(desc3, "display 3");
+        end
+        ```
+
+    * 关闭文件
+
+        ```verilog
+        $fclose(<文件描述符>);
+        ```
+
+    * %m 可以显示当前在哪个模块。不需要参数
+
+        ```verilog
+        module M;
+            initial
+                $display("displaying in %m");
+        endmodule
+        ```
+
+        ```verilog
+        module top;
+            M m1();
+            M m2();
+            M m3();
+        endmodule
+        ```
+
+        output:
+
+        ```
+        Displaying in top.m1
+        Displaying in top.m2
+        Displaying in top.m3
+        ```
+
+* 字符串输出的格式控制
+
+    * 使用 %0 可以使用最少的位数显示表达式的值
+
+        ```verilog
+        module printval
+            reg[11:0] rl;
+            initial begin
+                rl = 10;
+                $display("printing with maximum size=%d=%h, rl, rl");
+                $display("printing with minimum size=%0d=%0h", rl, rl);
+            end
+        endmodule
+        ```
+
+        output:
+
+        ```
+        Printing with maximum size=10=00a;
+        Printing with minimum size=10=a;
+        ```
+
+    * 如果输出中表达式的值包含 x 或 z，那么规则如下：
+
+        * 在输出格式为十进制的情况下
+
+            1. 如果表达式值的所有位均为不定值，则输出结果为小写的 x
+
+            2. 如果表达式值的所有位均为高阻值，则输出结果为小写的 z
+
+            3. 如果表达式值的部分位为不定值，则输出结果为大写的 X
+
+            4. 如果表达式值的部分位为高阻值，则输出结果为大写的 Z
+
+        * 在输出格式为十六进制和八进制的情况下
+
+            1. 每 4 位二进制数代表 1 位十六进制数, 每 3 位二进制数代表 1 位八进制数
+
+            2. 如果表达式值相对应的某进制数的所有位均为不定值，则该位进制数的输出的结果为小写的 x
+
+            3. 同理，如果所有位都是高阻值，则结果为小宝的 z
+
+            4. 部分为不定值，则为大写的 X
+
+            5. 部分为高阻值，则为大写的 Z
+
+        * 对于二进制，输出的第一位都为 0, 1, x, z
+
+        examples:
+
+        ```verilog
+        $display("%d", 1'bx);
+        $display("%h", 14'bx0_1010);
+        $display("%h %o", 12'b001x_xx10_1x01, 12'b001_xxx_101_x01);
+        ```
+
+* 值变转储文件
+
+    值变转储文件（VCD）是一个 ascii 文件，它包含仿真时间、范围与信号的定义以及仿真运行过程中信号值的变化等信息。
+
+    转储信号：$dumpvars
+
+    选择 vcd 文件的名称：$dumpfile
+
+    选择转储过程的起点和终点：$dumpon, $dumpoff
+
+    选择生成检测点：$dumpall
+
+    ```verilog
+    // 指定 vcd 文件名，若不指定 vcd 文件，则由仿真器指定一默认文件名
+    initial
+        $dumpfile("myfile.dmp");  // 仿真信息转储到 myfile dmp 文件
+
+    // 转储模块中的信号
+    initial
+        $dumpvars;  // 没有指定变量范围，把设计中全部信号都转储
+    initial
+        $dumpvars(1, top);  // 转储模块实例 top 中的信号
+        // 1 表示层次的等级，只转储 top 下第一层信号。即转储 top 模块中的变量，而不转储 top 中调用模块中的变量
+
+    initial
+        $dumpvars(2, top.m1);  // 转储 top.m1 模块下两层的信号
+
+    initial
+        $dumpvars(0, top.m1);  // 0 表示转储 top.m1 模块下面各个层的所有信号
+
+    // 启动和停止转储过程
+    initial begin
+        $dumpon;
+        #100000 $dumpoff;  // 经过 100 000 个仿真时间单位后，停止转储过程
+    end
+
+    // 生成一个检查点，转储所有 vcd 变量的现行值
+    initial
+        $dumpall;
+    ```
+
+    $dumpfile 和 $dumpvars 任务通常在仿真开始时指定，$dumpon, $dumpoff 和 $dumpall 任务在仿真过程中控制转储过程。
+
+* 选通显示, strobing, $strobe
+
+    在同一时钟沿内，等其他赋值语句执行完毕后，再显示数据
+
+    ```verilog
+    always @(posedge clock)
+    begin
+        a = b;
+        c = d;
+    end
+
+    always @(posedge clock)
+        $stroke("displaying a = %b, c = %b", a, b);
+    ```
+
+    在这个例子中，如果使用 $display，那么 $display 可能在 a = b, c = d 之前执行。
+
+* 其他常用的任务
+
+    $bitstoreal, $rtoi, $setup, $finish, $skew, $hold,
+
+    $setuphold, $itor, $period, $time, $printtimescale,
+
+    $timefoemat, $realtime, $width, $realtobits, $recovery
+
+* $random
+
+    返回一个 32 位的随机数，带符号。
+
+    通常用法：
+
+    ```verilog
+    $random % b  // b > 0
+    // 输出的范围为 (-b + 1):(b - 1)
+    ```
+
+    example:
+
+    ```verilog
+    reg[23:0] rand;
+    rand = $random % 60;  // -59 ~ 59
+
+    reg[23:0] rand;
+    rand = {$random} % 60;  // 0 ~ 59
+    ```
+
+    example 2: 产生宽度随机的随机脉冲序列作为测试信号源
+
+    ```verilog
+    `timescale 1ns/1ns
+    module random_pulse(dout);
+        output [9:0] dout;
+        reg [9:0] dout;
+
+        integer delay1, delay2, k;
+        initial begin
+            # 10 dout = 0;
+            for (k = 0; k < 100; k = k + 1) begin
+                delay1 = 20 * ({$random} % 6);
+                // delay1 在 0 ~ 100 ns 间变化
+                delay2 = 20 * (1 + {$random} % 3);
+                // delay2 在 20 ~ 60 ns 间变化
+                #delay1 dout = 1 << ({$random} % 10);
+                // dout 的 0 ~ 9 位中随机出现 1, 并出现的时间在 0 ~ 100 ns 间变化
+                #delay2 dout = 0;
+                // 脉冲的宽度在 20 ~ 60 ns 间变化
+            end
+        end
+    endmodule
+    ```
+
+* $readmemb, $readmemh
+
+    从文件中读取数据到存储器中。
+
+    * $readmemb("<data_file_name>", <memory_name>);
+
+    * $readmemb("<data_file_name>", <memory_name>, <start_addr>);
+
+    * $readmemb("<data_file_name>", <memory_name>, <start_addr>, <end_addr>); 
+
+    * $readmemh("<data_file_name>", <memory_name>);
+
+    * $readmemh("<data_file_name>", <memory_name>, <start_addr>);
+
+    * $readmemh("<data_file_name>", <memory_name>, <start_addr>, <end_addr>);
+
+    其中 b 表示二进制，h 表示十六进制。
+
+    example:
+
+    ```verilog
+    module test;
+        reg [7:0] memory[0:7];
+        integer i;
+
+        initial begin
+            // 读取数据
+            $readmemb("init.dat", memory);
+            // 显示初始化后的存储器的内容
+            for (i = 0; i < 8; i = i + 1) begin
+                $display("memory[%d] = %b", i, memory[i]);
+            end
+        end
+    endmodule
+    ```
+
+    `init.dat`:
+
+    ```
+    @002
+    11111111 01010101
+    00000000 10101010
+
+    @006
+    1111zzzz 00001111
+    ```
+
+    其中`@`开头的数字表示地址。数据文件可以使用`/* xxx */`和`//`进行注释。
+
+    output:
+
+    ```
+    Memory[0] = xxxxxxxx
+    Memory[1] = xxxxxxxx
+    Memory[2] = 11111111
+    Memory[3] = 01010101
+    Memory[4] = 00000000
+    Memory[5] = 10101010
+    Memory[6] = 1111zzzz
+    Memory[7] = 00001111
+    ```
+
+* $monitor
+
+    格式：
+
+    ```verilog
+    $monitor(p1, p2, ..., pn);
+    $monitor;
+    $monitoron;
+    $monitoroff;
+    ```
+
+    监控和输出参数列表中的表达式或变量值。
+
+    其参数列表中输出控制格式字符串和输出表列的规则和 $display 中的一样。
+
+    example:
+
+    ```verilog
+    $monitor($time, , "rxd = %b  txd = %b", rxd, txd);
+    ```
+
+    使用 $time 后，参数列表中变量或表达式的值同时发生变化的时刻可以通过标明同一时刻的多行输出来显示。（没看明白）
+
+    在 $display 中也可以这样使用。
+
+    上面的语句中，`, ,`代表一个空参数，空参数在输出时显示为空格。
+
+    * $monitoron, $monitoroff，打开或关闭 monitor
+
+        当调用 $monitoron 时，总是立刻输出显示当前时刻参数列表中的值, 通常用于输出初始值
+
+        默认情况下，monitor 是打开的。
+
+        $monitor 通常在 initial 块中调用。
+
+* $time
+
+    返回一个 64 位的整数来表示当前仿真时刻值
+
+    example:
+
+    ```verilog
+    `timescale 10 ns/1 ns
+    module test;
+        reg set;
+        parameter p=1.6;
+        initial begin
+            $monitor($time, ,"set = ", set);
+            # p set = 0;
+            # p set = 1;
+        end
+    endmodule
+    ```
+
+    output:
+
+    ```
+    0 set = x
+    2 set = 0
+    3 set = 1
+    ```
+
+    可以看出 time 先取 1.6 和 3.2，然后再取整。
+
+* $realtime
+
+    返回实数时间。
+
+    ```verilog
+    `timescale 10 ns/1 ns
+    module test;
+        reg set;
+        parameter p=1.55;
+        initial begin
+            $monitor($realtime, , "set = ", set);
+            # p set = 0;
+            # p set = 1;
+        end
+    endmodule
+    ```
+
+    output:
+
+    ```
+    0 set=x
+    1.6 set=0
+    3.2 set=1
+    ```
+
+* $finish
+
+    syntax:
+
+    ```verilgo
+    $finish;
+    $finish(n);
+    ```
+
+    退出仿真器，结束仿真过程。
+
+    n 取值：
+
+    * 0: 不输出任何信息
+
+    * 1: 输出当前仿真时刻和位置
+
+    * 2: 输出当前仿真时刻、位置和在仿真过程中所用 memory 以及 cpu 的时间统计。
+
+    默认为 1.
+
+* $stop
+
+    syntax:
+
+    ```verilog
+    $stop;
+    $stop(n);
+    ```
+
+    把 eda 工具置成暂停模式，在仿真环境下给出一个交互式命令提示符, 将控制权交给用户。
+
 * $finish 与 $finish() 有什么不同？
 
     在 Verilog/SystemVerilog 的语境下，`$finish` 和 `$finish()` **本质上是同一个系统任务**，没有功能上的区别。它们的差异仅仅在于**语法形式**，而不是行为。
@@ -8060,6 +9413,126 @@ cnt <= {CNT_WIDTH{1'b0}};  // 这个写法是什么意思？
     所以，**表示 1 位 wire 的标准做法就是直接写 `wire a;`，不写位宽范围。**
 
 #### generate
+
+* 条件生成语句
+
+    * example: 根据条件生成参数化乘法器
+
+        ```verilog
+        module multiplier (product, a0, a1);
+        parameter a0_width = 8;
+        parameter a1_width = 8;
+
+        localparam product_width = a0_width + a1_width;
+
+        output[product_width - 1 : 0] product;
+        input[a0_width - 1 : 0] a0;
+        input[a1_width - 1 : 0] a1;
+
+        generate
+            if (a0_width < 8 || a1_width < 8)
+                cal_multiplier  # (a0_width, a1_width) m0 (product, a0, a1);
+            else
+                tree_multiplier  # (a0_width, a1_width) m0 (product, a0, a1);
+        endgenerate
+        endmodule
+        ```
+
+    * 使用 case 生成语句实现 N 位加法器
+
+        ```verilog
+        module adder(co, sum, a0, a1, ci);
+        parameter N = 4;
+
+        output[N-1:0] sum;
+        output co;
+        input[N-1:0] a0, a1;
+        input ci;
+
+        generate
+            case(N)
+                1: adder_1bit adder1(co, sum, a0, a1, ci);  // 1 位加法器
+                2: adder_2bit adder2(co, sum, a0, a1, ci);  // 2 位加法器
+                default: adder_cla  # ( N ) adder3(co, sum, a0, a1, ci);  // 默认选用位宽为 N 的超前进位加法器
+            endcase
+        endgenerate
+        endmodule
+        ```
+
+* 生成块
+
+    1. example: 生成两条 N 位总结变量进行按位异或
+
+        ```verilog
+        module bitwise_xor(out, i0, i1);
+        parameter N = 32;
+
+        output [N-1:0] out;
+        input [N-1:0] i0, i1;
+
+        // 临时变量，只能用于生成块
+        genvar j;
+
+        // 生成许多门级模块
+        generate
+            for (j = 0; j < N; j = j + 1)
+            begin: xor_loop
+                xor gl (out[j], i0[j], i1[j]);
+            end
+        endgenerate
+        ```
+
+        注：
+
+        1. 本质是等价于实现：
+
+            `assign out = i0 ^ i1;`
+
+        2. 如果需要访问具体的异或门实例，可以这样：`xor_loop[j].gl`
+
+        3. always 等价实现
+
+            ```verilog
+            reg[N-1:0] out;
+            generate
+                for (j = 0; j < N; j = j + 1)
+                begin: bit
+                    always @ (i0[j] or i1[j])
+                        out[j] = i0[j] ^ i1[j];
+                end
+            endgenerate
+            ```
+
+    2. example 2: 脉动加法器
+
+        ```verilog
+        module ripple_adder(co, sum, a0, a1, ci);
+        parameter N = 4;
+
+        output[N-1:0] sum;
+        output co;
+        input[N-1:0] a0, a1;
+        input ci;
+
+        wire[N-1:0] carry;
+        assign carry[0] = ci;
+
+        genvar i;
+
+        generate
+            for (i = 0; i < N; i = i + 1) begin : r_loop
+                wire t1, t2, t3;
+                xor g1 (t1, a0[i], a1[i]);
+                xor g2 (sum[i], t1, carry[i]);
+                and g3 (t2, a0[i], a1[i]);
+                and g4 (t3, t1, carry[i]);
+                or g5 (carry[i+1], t2, t3);
+            end
+        endgenerate
+
+        assign co = carry[N];
+        endmodule
+        ```
 
 * genvar 不能在 generate 外赋值
 

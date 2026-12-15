@@ -20,6 +20,8 @@
 
     2. ssh 连接远程主机时，如果使用了跳板机，那么跳板机的 ssh config 可以不设置 forwardx11。
 
+    3. 如果远程是 wayland 桌面，那么 vcxsrv 无法打开窗口，会阻塞等待。只能远程是 x11 桌面，vcxsrv 才能正常工作。
+
 * cygwin 如何拿到 windows 剪贴板里的图片
 
     在 Cygwin 环境下，它自带的 `/dev/clipboard`、`getclip` 等工具**只支持文本，无法直接获取 Windows 剪贴板里的图片数据**。

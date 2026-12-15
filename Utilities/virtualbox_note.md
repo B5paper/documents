@@ -2,6 +2,38 @@
 
 ## cache
 
+* virtualbox 如何卸载 addition
+
+    卸载 VirtualBox 增强功能（Guest Additions）的方法取决于你虚拟机里装的操作系统。**注意：这项操作是在虚拟机内部进行的，不是在物理机（宿主机）上操作。**
+
+    ### 🐧 Linux 系统
+    对于 Debian、Ubuntu、CentOS 等 Linux 发行版，官方推荐的方法有两种：
+
+    1.  **使用卸载脚本（最直接）**
+        在终端中执行以下命令，注意需要 root 权限。脚本路径中的 `*` 会自动匹配已安装的版本号：
+        ```bash
+        sudo /opt/VBoxGuestAdditions-*/uninstall.sh
+        ```
+        执行完毕后建议重启虚拟机：`sudo reboot` 
+
+    2.  **使用安装镜像卸载**
+        将 VirtualBox 的增强功能光盘镜像（VBoxGuestAdditions.iso）挂载到虚拟光驱，然后进入挂载目录执行：
+        ```bash
+        sudo sh ./VBoxLinuxAdditions.run uninstall
+        ```
+
+    ### ☀️ Solaris 系统
+    如果是 Oracle Solaris 虚拟机，增强功能是以软件包形式安装的。请使用 root 权限运行：
+    ```bash
+    pkgrm SUNWvboxguest
+    ```
+
+    ### 🍎 macOS 系统
+    macOS 客户机通常不需要手动执行脚本，官方提供了专门的卸载工具。你可以尝试在终端运行 VirtualBox 安装目录下的 `Uninstall.tool`，或者参照官方脚本逻辑手动清理相关的内核扩展（kext）和 LaunchDaemons 。
+
+    ### 💡 补充提示
+    卸载后如果遇到残留问题（例如准备重装时提示版本冲突），可以手动检查并删除 `/opt/VBoxGuestAdditions-*` 以及 `/tmp/vbox.*` 等残留目录 。如果你是在 **Windows 客户机**里，通常直接通过“控制面板”的“程序和功能”找到 “Oracle VM VirtualBox Guest Additions” 进行卸载即可。
+
 * virtuslbox 退出缩放模式：右侧 ctrl + C
 
 * vbox + ubuntu 22.04.4 + vmsvga + 3d accel 在使用 xrdp client 时，远程桌面的矩形 update 有问题
