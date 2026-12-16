@@ -2,6 +2,191 @@
 
 ## cache
 
+* 查看官方键位表
+
+    `:help key-notation`
+
+    手动配置键位关系：
+
+    `execute "set <M-n>=\en"`
+
+    这里的 \e 在 Vim 字符串中代表 Escape 字符（ASCII 27）。执行后，Vim 就会把终端发来的 ^[n 序列识别为 <M-n>，之后你写的 nnoremap <M-n> ... 才能生效。
+
+    `<M-n>`和`<M-Left>`本身并没有被 vim 映射到具体的序列，这个是由终端的 termcap/terminfo 去做映射。
+
+    infocmp 可以导出当前终端的 terminfo 描述。你可以用它来查看方向键等是如何定义的，
+
+    ```bash
+    infocmp | grep -E 'kcu|kLft|kRit'
+    ```
+
+    这会显示类似 kcub1=\EOD（左箭头）的输出，这里的 \E 就是 ESC。这能印证“特殊键的序列是以 ESC 开头的”这一模式，但对于 Alt+字母键，你找不到类似 kM-n 的条目。
+
+    Vim 提供了 :set termcap 命令来查看它所理解的终端能力。在 Vim 中执行：
+
+    ```vim
+    :set termcap
+    ```
+
+    这会列出所有 Vim 内部使用的终端转义序列。你可以搜索其中是否有与“meta”或“alt”相关的选项，但同样不会找到 <M-n> 的直接映射。Vim 处理 ^[n 的逻辑，是在键码解析层，而非 termcap 定义层。
+
+    * 所以 <M-Left> 有专门的 tempcap/tempinfo 映射，而 <M-n> 没有？
+
+        基本正确，但要说得更精确一点：
+
+        **不是“Vim 内部给 `<M-Left>` 预置了一个默认序列”，而是终端把 Alt+方向键发成一种带修饰符的特殊键序列，termcap/terminfo 或 Vim 的终端解析层能够把它识别成 `<M-Left>`。而 `<M-n>` 这种 Alt+普通字母没有对应的标准 terminfo 能力。**
+
+        ### `<M-Left>` 为什么“有映射”
+
+        方向键属于特殊键，terminfo 里通常有对应能力名。带修饰符的方向键在较新的 terminfo 条目里也可能有专门能力，例如：
+
+        ```text
+        kLft3=\E[1;3D    # Alt+Left
+        kRit3=\E[1;3C    # Alt+Right
+        kLft5=\E[1;5D    # Ctrl+Left
+        kRit5=\E[1;5C    # Ctrl+Right
+        ```
+
+        这里的 `3` 对应 CSI 序列里的 Alt 修饰符。很多终端在按 Alt+Left 时发送 `ESC [ 1 ; 3 D`，Vim 的终端处理逻辑能把它识别为 `<M-Left>`。
+
+        你可以这样查看当前终端条目：
+
+        ```bash
+        infocmp -1 $TERM | grep -E 'k(Lft|Rit|UP|DN)[0-9]?'
+        ```
+
+        或者在 Vim 里：
+
+        ```vim
+        :set termcap
+        ```
+
+        不过要注意：**不是所有终端条目都定义 `kLft3`/`kRit3`**。如果没有定义，Vim 也可能靠自身的 CSI 解析识别，但具体行为取决于终端和 Vim 版本。
+
+        ### `<M-n>` 为什么“没有映射”
+
+        Alt+普通字母在传统终端里通常就是：
+
+        ```text
+        ESC + n
+        ```
+
+        也就是 `^[n`。它不是“特殊键 + 修饰符”的 CSI 序列，而只是 Esc 前缀加普通字符。terminfo 没有为每个 Alt+字母定义能力名，不会有什么 `kM-n` 之类的东西。
+
+        所以 Vim 收到 `^[n` 时，默认可能把它解析成 `<Esc>` 和 `n` 两个键。你写：
+
+        ```vim
+        nnoremap <esc>n ...
+        ```
+
+        能工作，正是因为 Vim 实际识别到的是 `<Esc>n`。而 `<M-n>` 要想生效，需要显式告诉 Vim：
+
+        ```vim
+        execute "set <M-n>=\en"
+        ```
+
+        这是 Vim 内部的键位记号绑定，不是 terminfo 映射。
+
+        ### 结论
+
+        - **`<M-Left>`**：终端发送带修饰符的特殊键序列，如 `ESC[1;3D`；terminfo 中可能有 `kLft3` 这类能力，Vim 可识别为 `<M-Left>`。
+        - **`<M-n>`**：终端通常只发送 `ESC n`；terminfo 没有对应标准能力，Vim 默认不自动合并为 `<M-n>`，需要 `set <M-n>=\en` 或直接映射 `<Esc>n`。
+
+* 重新打开上一个编辑过的缓冲区: `:e #`
+
+    如果只是想用新窗口/标签页打开它，可以配合 :split、:vsplit 或 :tabnew 使用 #。
+
+* 关闭窗口和关闭缓冲区是两回事。用 :q 关闭窗口时，缓冲区通常还在后台；用 :bd 才是真正删除缓冲区。所以大多数“刚关闭”的情况，缓冲区都还在，用 :ls 或 Ctrl-^ 就能找回来。
+
+* 如果关闭时用的是 :bd（buffer delete）或 :bw（buffer wipeout），缓冲区可能已从列表中移除。:bd 通常仍会保留在列表中（只是取消列出），:bw 则彻底清除。这种情况下内置手段无法恢复，需要借助插件。
+
+* 有关 alt 键的映射
+
+    * alt + 字母
+    
+        alt 键首先会被终端映射成 esc 键，因此 vim 实际接收到的是`<esc>` + 字母
+
+        可以在 shell 中执行`sed -n l`，然后按 alt + 字母，观察输出。
+
+        example: 
+
+        * alt + n
+
+            ```bash
+            (base) hlc@hlc-VirtualBox:~$ sed -n l
+            ^[n
+            ```
+
+        * esc + n
+
+            ```bash
+            (base) hlc@hlc-VirtualBox:~$ sed -n l
+            ^[n
+            ```
+
+            先按 esc，再按 n，输出相同
+
+        可以看到，alt + 字母 与 esc + 字母的输出一致。
+
+        因此可以在 vim 映射时，写成：
+
+        ```vim
+        nnoremap <esc>n :bn<cr>
+        ```
+
+        由于上面两个 example 是等价的，所以三种方式都可以触发：
+
+        1. alt + n
+
+        2. esc + n
+
+        3. 先按 esc, 再按 n
+
+        注:
+
+        1. 先按 alt，再按 n 无法触发映射，因为其在`sed -n l`的输出只有`n`.
+
+        2. `^[`虽然代表 esc，但是并不是可打印的字符，因此直接手动输入`^[`无法表示 <esc> 键。
+
+            复制粘贴也不行。只能 ctrl + v，再按 <esc>, 才能输入。
+
+    * alt + 方向键
+
+        `sed -n l`的映射情况：
+
+        * alt + Left-Arrow:
+
+            `^[[1;3D`
+
+        * Left-Arrow
+
+            `^[[D`
+
+        * alt, Left-Arrow:
+
+            `^[[D`
+
+        * esc + Left-Arrow:
+
+            `^[^[[D`
+        
+        * esc, Left-Arrow:
+
+            `^[^[[D`
+
+        可以看到，alt + left 与 esc + left，映射并不相同。
+
+        在 vim 中映射时，可以写成：
+
+        ```vim
+        nnoremap <esc>[1;3D <C-w>h
+        nnoremap <M-Left> <C-w>h
+        ```
+
+    注：
+
+    1. 遗留问题：为什么`<M-n>`无法正常映射？如果 <M-n> 不是映射到`^[n`，那么它被映射到了哪里？使用`:verbose nmap <M-n>`或`:verbose map <M-n>`也看不到。
+
 * vim 中，p 是从下一行开始粘贴复制的内容，那么有没有把内容复制到当前行上面的
 
     有的，使用大写的 **`P`** 即可。

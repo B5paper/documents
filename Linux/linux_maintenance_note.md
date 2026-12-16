@@ -9854,6 +9854,32 @@
 
 ## Topics
 
+### dns
+
+* 查看当前各个网卡 dns 服务器详细信息
+
+    `resolvectl status`
+
+    在输出中找到你当前活动的网络接口（如 eth0、ens33 或 wlan0），其下方的 DNS Servers 字段就是正在使用的 DNS 地址。
+
+    如果只看 /etc/resolv.conf，你很可能只会看到 127.0.0.53，那是本地缓存地址，并非真实的上游 DNS
+
+    如果要查看 dns 简略信息，可以使用：
+
+    `resolvectl dns`
+
+* systemd-resolved 会生成一个包含真实上游 DNS 的文件，可以直接查看：
+
+    `cat /run/systemd/resolve/resolv.conf`
+
+    这里的 nameserver 行就是实际生效的 DNS。
+
+* 如果你的系统使用 NetworkManager 管理网络，也可以下面命令查看 dns 状态：
+
+    ```bash
+    nmcli dev show | grep IP4.DNS
+    ```
+
 ### lsof
 
 * lsof -nP -iTCP:1236 -sTCP:LISTEN
