@@ -2,6 +2,143 @@
 
 ## cache
 
+* vim 是否会自动删除 .swp 文件
+
+    选 `R` 恢复后，Vim **不会**自动删除 `.swp` 文件。你需要手动删除。
+
+    即使先选 r 恢复后，进行了 :wq，vim 也不会自动删除 .swp 文件。
+
+* term key seq map
+
+    Vim 也会根据以下信息动态决定实际序列：
+
+    - $TERM
+    - terminfo/termcap 数据库
+    - Vim 的 t_XX 终端选项
+    - xterm 启动时返回的终端能力信息
+    - 你在 vimrc 中手动设置的终端码
+
+    可以用下面的命令查看 Vim 当前知道的终端序列：
+
+    :set termcap
+
+    也可以查看某个映射是谁定义的：
+
+    :verbose map <M-Left>
+
+    Vim 文档中把普通方向键和“alternate arrow”分开列出：
+
+    <Left>   普通左方向键
+    <xLeft>  alternate left arrow
+
+    带修饰键的方向键通常通过这种 xLeft 类型的可变序列识别。(vimhelp.org (https://vimhelp.org/term.txt.html))
+
+    如果当前终端发送的序列没有被 Vim 自动配置识别，也可以手动补充：
+
+    execute "set <xLeft>=\<Esc>[1;*D"
+    execute "set <xRight>=\<Esc>[1;*C"
+
+    nnoremap <M-Left> <C-w>h
+    nnoremap <M-Right> <C-w>l
+
+    不过具体序列必须以终端实际发送的内容为准。可以用：
+
+    cat
+
+    然后按 Alt+Left，通常能看到类似：
+
+    ^[[1;3D
+
+    另外，Alt+n 和 Alt+Left 的差别就在这里：
+
+    Alt+n       通常是 ESC + n
+    Alt+Left    通常是 ESC [ 1 ; 3 D
+
+    前者容易被 Vim 当成两个普通输入，所以 <Esc>n 能匹配；后者是结构化 CSI 序列，Vim 可以识别成 <M-Left>。如果终端启用了 xterm 的 modifyOtherKeys，普通字母也可能发送结构化序列，Vim 才有机会稳定识别成 <M-n>。(vimhelp.org (https://vimhelp.org/map.txt.html))
+
+* 所以 <M-n> 其实也是有结构化序列的，只不过终端没有启用？如果启用的话，<M-n> 会被映射成什么？vim 的源码里有写明可以识别这个序列吗？
+
+    对。普通 Alt+n 通常只发送：
+
+    ESC n
+
+    Vim 会把它当成两个输入：<Esc> 和 n，所以：
+
+    nnoremap <Esc>n :bn<CR>
+
+    能工作，但 <M-n> 不一定能匹配。
+
+    如果终端启用 xterm 的 modifyOtherKeys，默认格式下 Alt+n 通常会发送：
+
+    ESC [ 27 ; 3 ; 110 ~
+
+    也就是：
+
+    CSI 27;3;110~
+
+    其中：
+
+    - 27：modifyOtherKeys 格式标记
+    - 3：Alt 修饰键，计算方式是 1 + 2
+    - 110：字符 n 的 ASCII/Unicode code point
+
+    xterm 文档给出的格式就是：
+
+    CSI 27 ; modifier ; keycode ~
+
+    例如 Alt+Tab 是 CSI 27;3;9~。(invisible-island.net (https://invisible-island.net/xterm/ctlseqs/ctlseqs.pdf?utm_source=openai#page=41))
+
+    较新的另一种格式是 CSI-u：
+
+    ESC [ 110 ; 3 u
+
+    也就是：
+
+    CSI keycode;modifier u
+
+    不同终端可以通过 formatOtherKeys 选择这两种格式。(toppk.github.io (https://toppk.github.io/revenant/tdn/input/modify-other-keys/?utm_source=openai))
+
+    Vim 源码确实明确支持这些序列。src/term.c 中有专门的终端输入解析逻辑，识别 xterm 的：
+
+    CSI 27;...~
+
+    以及 CSI-u 形式；Vim 的测试代码也专门测试了 modifyOtherKeys 下的 Alt-x、Ctrl-i 等组合键。(github.com (https://github.com/microsoft/terminal/issues/8719?utm_source=openai))
+
+    识别过程大致是：
+
+    终端发送 CSI 27;3;110~
+            ↓
+    Vim term.c 解析
+            ↓
+    得到“字符 n + Alt 修饰”
+            ↓
+    映射系统匹配 <M-n>
+
+    所以最终可以这样写：
+
+    nnoremap <M-n> :bn<CR>
+
+    但要满足两个条件：
+
+    1. 终端确实发送 modifyOtherKeys 或 CSI-u 序列；
+    2. Vim 版本支持这种序列。
+
+    可以用下面命令检查 Vim 是否见过这种编码：
+
+    :verbose map <M-n>
+
+    较新的 Vim 如果检测到 modifyOtherKeys，通常会在映射信息附近显示：
+
+    Seen modifyOtherKeys: true
+
+    Vim 文档说明，它会通过检测以 ESC[27; 开头的输入来判断终端是否启用了该模式。(vimhelp.org (https://vimhelp.org/map.txt.html?utm_source=openai))
+
+    另外，Alt+Left 不依赖这个机制，因为方向键本来就有结构化序列：
+
+    ESC [ 1 ; 3 D
+
+    所以 Vim 更容易把它识别成 <M-Left>；普通字母 n 则需要终端额外启用 modifyOtherKeys 才能和普通的 Esc + n 区分开。
+
 * 查看官方键位表
 
     `:help key-notation`

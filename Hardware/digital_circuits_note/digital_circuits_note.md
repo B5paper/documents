@@ -735,9 +735,9 @@
     这叫两级串并联网络，类似 SOP/最小项之和。  
     例如 XOR：
 
-    \[
+    $$
     Y=(A\land\neg B)\lor(\neg A\land B)
-    \]
+    $$
 
     完全可以用串并联触点实现。
 
@@ -1116,26 +1116,6 @@
 
     与非（NAND），或非（NOR），与或非（AND - NOR），异或（EXCLUSIVE OR），同或（EXCLUSIVE NOR）
 
-* 逻辑代数的基本公式
-
-    1. $0 \cdot A = 0$
-
-    1. $1 \cdot A = A$
-
-    1. $A \cdot A = A$
-
-    1. $A \cdot A' = 0$
-
-    1. $A \cdot B = B \cdot A$
-
-    1. $A \cdot (B \cdot C) = (A \cdot B) \cdot C$
-
-    1. $A \cdot (B + C) = A \cdot B + A \cdot C$
-
-    1. $(A \cdot B)' = A' + B'$
-
-    1. $(A')' = A$
-
 * 常用的（复合）逻辑门
 
     ![与、或、非的图形符号](imgs/pic_1.png)
@@ -1165,6 +1145,82 @@
     或：$Y = A + B$
 
     非：$Y = A'$
+
+#### 布尔恒等式
+
+* 逻辑代数的基本公式
+
+    1. $0 \cdot A = 0$
+
+        2. $1 \cdot A = A$
+
+        11. $1 + A = 1$
+
+        12. $0 + A = A$
+
+        变量与常量之间的运算规则
+
+    3. $A \cdot A = A$
+
+        13. $A + A = A$
+
+        同一变量的运算规律，重叠律
+
+    4. $A \cdot A' = 0$
+
+        14. $A + A' = 1$
+
+        变量与它的反变量之间的运算规律，互补律
+
+    5. $A \cdot B = B \cdot A$
+
+        15. $A + B = B + A$
+
+        交换律
+
+    6. $A \cdot (B \cdot C) = (A \cdot B) \cdot C$
+
+        16. $A + (B + C) = (A + B) + C$
+
+        结合律
+
+    7. $A \cdot (B + C) = A \cdot B + A \cdot C$
+
+        17. $A + B \cdot C = (A + B) \cdot (A + C)$
+
+        分配律
+
+    8. $(A \cdot B)' = A' + B'$
+
+        18. $(A + B)' = A' \cdot B'$
+
+        德*摩根（de. Morgan）定理，反演律
+
+    9. $(A')' = A$
+
+        一个变量经过两次求反运算之后还原为其本身，还原律
+
+    10. $1' = 0$, $0' = 1$
+
+        对 0 和 1 求反的定义
+
+* 常用公式
+
+    1. $A + A \cdot B = A$
+
+    2. $A + A' \cdot B = A + B$
+
+    3. $A \cdot B + A \cdot B' = A$
+
+    4. $A \cdot (A + B) = A$
+
+    5. $A \cdot B + A' \cdot C + B \cdot C = A \cdot B + A' \cdot C$
+
+        $A \cdot B + A' \cdot C + BCD = A \cdot B + A' \cdot C$
+
+    6. $A \cdot (A \cdot B)' = A \cdot B$
+
+        $A' \cdot (AB)' = A'$
 
 ### 时序逻辑电路
 
