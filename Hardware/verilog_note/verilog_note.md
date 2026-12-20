@@ -4,6 +4,91 @@
 
 ## cache
 
+* always @(posedge clk or resetn) 与 always @(posedge clk), always @(resetn) 分开写，这两种写法有什么区别？
+
+	resetn 通常表示低有效复位，正确的异步复位写法一般是：
+
+	always @(posedge clk or negedge resetn) begin
+		if (!resetn)
+			q <= 1'b0;
+		else
+			q <= d;
+	end
+
+	这表示：
+
+	- clk 上升沿到来时，更新 q；
+	- resetn 从 1 变成 0 时，不等时钟，立即清零 q。
+
+	这是异步复位。
+
+	1. always @(posedge clk)
+
+	always @(posedge clk) begin
+		if (!resetn)
+			q <= 1'b0;
+		else
+			q <= d;
+	end
+
+	复位只在时钟上升沿被检测，因此是同步复位。即使 resetn 立刻拉低，q 也要等下一个时钟沿才清零。
+
+	2. always @(posedge clk or resetn)
+
+	这里的 resetn 没写 posedge 或 negedge，表示 resetn 的任意变化都会触发 always。一般不建议这样写，应该明确写：
+
+	or negedge resetn
+
+	3. 分开写两个 always
+
+	不应该对同一个寄存器这样写：
+
+	always @(posedge clk)
+		q <= d;
+
+	always @(negedge resetn)
+		q <= 1'b0;
+
+	这相当于让两个过程同时驱动 q，综合时通常会报错或产生不可实现的硬件。
+
+	可以分开写“组合逻辑”和“时序逻辑”，但同一个寄存器应该只在一个时序 always 块中赋值。
+
+* 什么是 asic 中的常量 0/1 单元？
+
+	ASIC 中的常量 0/1 单元通常叫 tie cell，例如：
+
+	TIELO：输出固定逻辑 0
+	TIEHI：输出固定逻辑 1
+
+	它们是标准单元库中专门用于产生常量信号的单元。RTL 中写：
+
+	assign enable = 1'b0;
+	assign mode   = 1'b1;
+
+	综合后，工具可能把这些信号连接到 TIELO 或 TIEHI。
+
+	不能随意把普通逻辑线直接接到电源线或地线，主要因为：
+
+	- 电源网络和信号网络的可靠性要求不同；
+	- 直接连接可能带来闩锁、漏电、ESD 或工艺可靠性问题；
+	- tie cell 对扇出和物理实现更容易控制；
+	- 布局布线工具可以统一管理这些常量连接。
+
+	例如：
+
+	reg [1:0] phase;
+
+	always @(posedge clk) begin
+		phase <= 2'd1;
+	end
+
+	综合后，phase 的下一状态是：
+
+	phase_next[1] = 0
+	phase_next[0] = 1
+
+	这两个常量可能分别通过 TIELO 和 TIEHI 产生。不过如果综合器发现某个触发器可以直接优化掉，也可能不保留这些单元，具体由综合和布局布线工具决定。
+
 * 1-bit 与 2-bit 的加法器，根据真值表直接写出结果
 
 	本来想着使用 python symbol 化简能让输出简一点，但是看下来根本不简单 
