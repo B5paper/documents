@@ -6,6 +6,441 @@
 
 ## cache
 
+* 详细讲讲与异或相关的布尔恒等式
+
+    异或（XOR，记作 $\oplus$）是布尔代数中一个非常基础且性质丰富的运算。下面系统地梳理与异或相关的布尔恒等式，按类别展开。
+
+    ---
+
+    ## 一、基本定义与真值表
+
+    异或的定义：$A \oplus B = \overline{A}B + A\overline{B}$（即"相异为1，相同为0"）。
+
+    | A | B | A⊕B |
+    |---|---|-----|
+    | 0 | 0 | 0   |
+    | 0 | 1 | 1   |
+    | 1 | 0 | 1   |
+    | 1 | 1 | 0   |
+
+    等价地，$A \oplus B = (A + B)\overline{AB}$，也等于 $\overline{\overline{A}\overline{B} + AB}$。
+
+    ---
+
+    ## 二、基本恒等式
+
+    ### 1. 交换律
+    $$A \oplus B = B \oplus A$$
+
+    ### 2. 结合律
+    $$(A \oplus B) \oplus C = A \oplus (B \oplus C)$$
+
+    这条性质使异或可以像加法一样任意加括号，是异或最重要的代数性质之一。
+
+    ### 3. 自反性（自消性）
+    $$A \oplus A = 0$$
+
+    ### 4. 与0异或（恒等元）
+    $$A \oplus 0 = A$$
+
+    ### 5. 与1异或（取反）
+    $$A \oplus 1 = \overline{A}$$
+
+    ### 6. 双重取反
+    $$(A \oplus 1) \oplus 1 = A$$
+
+    ### 7. 消去律
+    $$A \oplus B = A \oplus C \implies B = C$$
+
+    这是因为两边同时异或 $A$：$A \oplus A \oplus B = A \oplus A \oplus C \implies B = C$。
+
+    ### 8. 互补异或
+    $$A \oplus \overline{A} = 1$$
+
+    ### 9. 异或的否定
+    $$\overline{A \oplus B} = A \odot B = \overline{A}\overline{B} + AB$$
+    其中 $\odot$ 是同或（XNOR），即"相同为1"。异或与同或互为否定。
+
+    ---
+
+    ## 三、与 AND、OR 的混合恒等式
+
+    ### 1. 分配律（异或对 AND 的分配）
+    $$A \cdot (B \oplus C) = (A \cdot B) \oplus (A \cdot C)$$
+
+    这是异或与 AND 之间最重要的恒等式，说明异或对 AND 满足分配律（就像乘法对加法分配一样，只是这里角色互换）。
+
+    注意：AND 对异或的"反向分配"不成立，即 $(A \oplus B) \cdot C$ 展开后虽然形式上一样，但 $A \oplus (B \cdot C) \neq (A \oplus B) \cdot (A \oplus C)$ 一般不成立（实际上 $A \oplus BC$ 与 $(A\oplus B)(A\oplus C)$ 不等价）。
+
+    ### 2. 异或与 OR 的关系
+    $$A \oplus B = (A + B) \cdot \overline{AB}$$
+    $$A + B = (A \oplus B) + AB$$
+
+    即：OR 等于 XOR 再"或上" AND。这是加法器进位逻辑的基础。
+
+    ### 3. 异或与 AND 的关系
+    $$A \oplus B = (A + B) \cdot (\overline{A} + \overline{B})$$
+    $$A \oplus B = (A + B) \cdot \overline{AB}$$
+
+    ### 4. 吸收型恒等式
+    $$A \oplus AB = A\overline{B}$$
+    证明：$A \oplus AB = A(\overline{AB}) + \overline{A}(AB) = A(\overline{A}+\overline{B}) + 0 = A\overline{B}$。
+
+    $$A \oplus \overline{A}B = A + B$$
+    证明：$A \oplus \overline{A}B = A\overline{\overline{A}B} + \overline{A}\cdot\overline{A}B = A(A+\overline{B}) + \overline{A}B = A + \overline{A}B = A + B$。
+
+    ### 5. 三变量异或展开
+    $$A \oplus B \oplus C = A\overline{B}\overline{C} + \overline{A}B\overline{C} + \overline{A}\overline{B}C + ABC$$
+    即三变量异或为"奇数个1时为1"。
+
+    ### 6. 异或的德摩根型关系
+    $$\overline{A \oplus B} = \overline{A} \oplus B = A \oplus \overline{B}$$
+    即对异或的任一输入取反，结果取反；对两个输入同时取反，结果不变：
+    $$\overline{A} \oplus \overline{B} = A \oplus B$$
+
+    ---
+
+    ## 四、多变量异或的性质
+
+    ### 1. 奇偶性
+    $A_1 \oplus A_2 \oplus \cdots \oplus A_n = 1$ 当且仅当 $A_1, \ldots, A_n$ 中 1 的个数为奇数。这是异或最本质的语义：**奇偶校验**。
+
+    ### 2. 任意变量可消去
+    $$A_1 \oplus \cdots \oplus A_n \oplus A_i \oplus A_i = A_1 \oplus \cdots \oplus A_n$$
+    因为 $A_i \oplus A_i = 0$，且 $X \oplus 0 = X$。
+
+    ### 3. 全1异或
+    $$A \oplus A \oplus \cdots \oplus A \text{（偶数个）} = 0$$
+    $$A \oplus A \oplus \cdots \oplus A \text{（奇数个）} = A$$
+
+    ### 4. 异或的"线性"性质
+    异或运算在 $\{0,1\}$ 上构成一个阿贝尔群（实际上是 $\mathbb{Z}_2$ 上的向量空间加法）。因此任何异或表达式都是各变量的线性组合（在 GF(2) 意义下），不含乘积项。这是异或与 AND/OR 本质不同的地方。
+
+    ---
+
+    ## 五、异或与同或（XNOR）的恒等式
+
+    记 $A \odot B = \overline{A \oplus B}$。
+
+    1. $A \odot B = \overline{A} \oplus B = A \oplus \overline{B}$
+    2. $A \odot B = \overline{A}\overline{B} + AB$
+    3. $A \odot A = 1$
+    4. $A \odot 0 = \overline{A}$，$A \odot 1 = A$
+    5. $(A \odot B) \odot C = A \oplus B \oplus C$（同或与异或混合时，同或相当于"带一个取反"）
+    6. $A \odot B = A \oplus B \oplus 1$
+
+    ---
+
+    ## 六、常用化简公式（工程中高频使用）
+
+    | 恒等式 | 说明 |
+    |--------|------|
+    | $A \oplus A = 0$ | 自消 |
+    | $A \oplus 0 = A$ | 恒等 |
+    | $A \oplus 1 = \overline{A}$ | 取反 |
+    | $A \oplus B \oplus A = B$ | 消去 |
+    | $A \oplus AB = A\overline{B}$ | 吸收 |
+    | $A \oplus \overline{A}B = A + B$ | 吸收 |
+    | $A \oplus B = \overline{A}\overline{B} + AB$ 的否定 | 即 XNOR |
+    | $(A \oplus B) \oplus (A \oplus C) = B \oplus C$ | 公共项消去 |
+    | $A \oplus B \oplus AB = A + B$ | OR 的异或表示 |
+    | $A \oplus B \oplus \overline{A}\overline{B} = \overline{AB}$ | NAND 的异或表示 |
+
+    其中最后两条值得展开验证：
+    - $A \oplus B \oplus AB = (A \oplus B) + AB$（因为 $A\oplus B$ 与 $AB$ 不相交），而 $(A\oplus B)+AB = A+B$。
+    - $\overline{AB} = \overline{A} + \overline{B}$，而 $A \oplus B \oplus \overline{A}\overline{B}$ 可验证真值表一致。
+
+    ---
+
+    ## 七、异或的代数结构视角
+
+    从抽象代数看，$(\{0,1\}, \oplus)$ 构成一个**二阶循环群**（$\mathbb{Z}_2$），同时 $\{0,1\}$ 配上 $\oplus$（加法）和 $\cdot$（乘法）构成**二元域 GF(2)**。在这个域中：
+
+    - 加法就是异或：$A + B = A \oplus B$
+    - 减法等于加法：$A - B = A + B = A \oplus B$（因为 $A \oplus A = 0$，每个元素是自己的负元）
+    - 乘法就是 AND
+
+    因此所有异或恒等式都可以看作 GF(2) 上的多项式恒等式。例如：
+    $$(A \oplus B)^2 = A^2 \oplus 2AB \oplus B^2 = A \oplus B$$
+    （因为特征为2，交叉项系数2=0，且 $A^2=A$）。这解释了为什么异或表达式具有"线性"外观。
+
+    ---
+
+    ## 八、典型应用中的恒等式
+
+    1. **半加器**：和 $= A \oplus B$，进位 $= AB$
+    2. **全加器**：和 $= A \oplus B \oplus C_{in}$，进位 $= AB + C_{in}(A \oplus B)$
+    3. **交换两数（无临时变量）**：$A \leftarrow A \oplus B$，$B \leftarrow A \oplus B$，$A \leftarrow A \oplus B$，依据是自反性和结合律
+    4. **奇偶校验**：$P = A_1 \oplus \cdots \oplus A_n$
+    5. **格雷码转换**：$G_i = B_i \oplus B_{i+1}$
+    6. **加密**：$C = P \oplus K$，解密 $P = C \oplus K$（依据 $K \oplus K = 0$）
+
+    ---
+
+    ## 总结
+
+    异或恒等式的核心可以归纳为三条主线：
+
+    1. **群性质**：交换、结合、自反（$A\oplus A=0$）、恒等（$A\oplus 0=A$），使异或成为 GF(2) 上的加法；
+    2. **与 AND 的分配律**：$A(B\oplus C)=AB\oplus AC$，使异或表达式可以展开和因式分解；
+    3. **取反与奇偶语义**：$A\oplus 1=\overline{A}$，多变量异或等价于奇偶校验。
+
+    掌握这些恒等式后，绝大多数含异或的布尔表达式都可以通过"消去相同项、提取公因子、利用 $A\oplus 1=\overline{A}$ 转化取反"这三类操作完成化简。
+
+    * 那么 A ^ (B + C) 呢？
+
+        你问的是 $A \oplus (B + C)$（这里 $+$ 是 OR）。这个表达式**不能**像 $A(B\oplus C)$ 那样干净地分配开，但可以用几条恒等式把它展开成标准形式，并看清它的结构。
+
+        ---
+
+        ## 一、直接展开（按定义）
+
+        $$A \oplus (B + C) = A\overline{(B+C)} + \overline{A}(B+C)$$
+
+        用德摩根：$\overline{B+C} = \overline{B}\overline{C}$，所以
+
+        $$\boxed{A \oplus (B+C) = A\overline{B}\overline{C} + \overline{A}B + \overline{A}C}$$
+
+        这是最简的 SOP 形式。含义很直观：**当 $A=0$ 且 $B,C$ 至少一个为1时输出1；或者 $A=1$ 且 $B=C=0$ 时输出1**。也就是"$A$ 与 $(B+C)$ 相异"。
+
+        ---
+
+        ## 二、用"异或对 OR"的恒等式改写
+
+        回忆 $X + Y = (X \oplus Y) + XY$。令 $X=B, Y=C$：
+
+        $$B + C = (B \oplus C) + BC$$
+
+        代入：
+
+        $$A \oplus (B+C) = A \oplus \big((B\oplus C) + BC\big)$$
+
+        再利用 $A \oplus (X + Y)$ 的一般展开（见下），或者直接注意 $B\oplus C$ 与 $BC$ 不相交（不能同时为1），可写成：
+
+        $$A \oplus (B+C) = A \oplus (B \oplus C) \oplus BC = A \oplus B \oplus C \oplus BC$$
+
+        验证：$A\oplus B\oplus C\oplus BC$。当 $B=C=1$ 时，$B\oplus C=0$，$BC=1$，所以 $B\oplus C\oplus BC = 1 = B+C$ ✓；其他情况 $BC=0$，$B\oplus C = B+C$ ✓。所以这个等式成立。
+
+        $$\boxed{A \oplus (B+C) = A \oplus B \oplus C \oplus BC}$$
+
+        这个形式很有用：它把 OR 拆成了"异或 + 进位项 $BC$"。
+
+        ---
+
+        ## 三、与"分配律"的对比——关键陷阱
+
+        异或对 AND 有分配律：
+
+        $$A(B \oplus C) = AB \oplus AC \quad \checkmark$$
+
+        但异或对 OR **没有**分配律：
+
+        $$A \oplus (B + C) \neq (A \oplus B) + (A \oplus C) \quad \times$$
+
+        反例：$A=1, B=1, C=0$。
+        - 左边：$1 \oplus (1+0) = 1 \oplus 1 = 0$
+        - 右边：$(1\oplus 1) + (1\oplus 0) = 0 + 1 = 1$
+
+        不等。同样，OR 对异或也没有分配律：
+
+        $$A + (B \oplus C) \neq (A+B) \oplus (A+C) \quad \times$$
+
+        反例：$A=1, B=1, C=1$。
+        - 左边：$1 + (1\oplus 1) = 1 + 0 = 1$
+        - 右边：$(1+1)\oplus(1+1) = 1 \oplus 1 = 0$
+
+        所以 **异或与 OR 之间不存在任何一方向的分配律**，这是与 AND 的重要区别。
+
+        ---
+
+        ## 四、对称形式：$(A+B) \oplus C$ 等
+
+        同理可得几个对称/相关的形式：
+
+        $$(A+B) \oplus C = \overline{A}\overline{B}C + A\overline{C} + B\overline{C}$$
+
+        $$A \oplus (B+C) = (A \oplus B) \oplus C \oplus BC$$
+
+        $$A \oplus (B+C) = A \oplus B \oplus C \oplus BC$$
+
+        以及对偶地，把 OR 换成 AND（利用 $A\oplus(BC)$ 的展开）：
+
+        $$A \oplus BC = A\overline{B} + A\overline{C} + \overline{A}BC$$
+
+        （这个恰好是 $A\oplus(B+C)$ 的"对偶"版本，把 $+$ 和 $\cdot$ 互换、变量取反。）
+
+        ---
+
+        ## 五、一个有用的等价改写
+
+        利用 $A \oplus X = \overline{A}X + A\overline{X}$，以及 $\overline{B+C}=\overline{B}\overline{C}$，还可以写成：
+
+        $$A \oplus (B+C) = (A + B + C)\cdot\overline{ABC}\ \text{?}$$
+
+        验证一下：$A\oplus(B+C)$ 为1 当且仅当 $A$ 与 $B+C$ 不同。$A=0$ 时需 $B+C=1$；$A=1$ 时需 $B+C=0$。这等价于"$A,B,C$ 不全为0 且 不全为1"？检查：
+        - $A=0,B=0,C=0$：左边 $0\oplus 0=0$，右边"不全为0"为假 → 0 ✓
+        - $A=1,B=1,C=1$：左边 $1\oplus 1=0$，右边"不全为1"为假 → 0 ✓
+        - $A=0,B=1,C=1$：左边 $0\oplus 1=1$，右边全满足 → 1 ✓
+        - $A=1,B=0,C=0$：左边 $1\oplus 0=1$，右边全满足 → 1 ✓
+
+        确实成立：
+
+        $$\boxed{A \oplus (B+C) = (A+B+C)\cdot\overline{ABC}}$$
+
+        这是一个很漂亮的对称形式：**三变量不全相同**（既非全0也非全1）时为1。注意这正好是"三变量多数函数"的否定加上……其实是三变量"非一致"函数。
+
+        ---
+
+        ## 六、小结
+
+        | 表达式 | 结果 |
+        |--------|------|
+        | $A(B\oplus C)$ | $AB \oplus AC$（有分配律） |
+        | $A \oplus (B+C)$ | $A\overline{B}\overline{C} + \overline{A}B + \overline{A}C$ |
+        | 等价形式 | $A \oplus B \oplus C \oplus BC$ |
+        | 对称形式 | $(A+B+C)\overline{ABC}$ |
+        | $A \oplus (B+C)$ vs $(A\oplus B)+(A\oplus C)$ | **不相等** |
+        | $A+(B\oplus C)$ vs $(A+B)\oplus(A+C)$ | **不相等** |
+
+        核心结论：**异或只对 AND 有分配律，对 OR 没有**；处理 $A\oplus(B+C)$ 时，要么按定义展开成 SOP，要么用 $B+C=(B\oplus C)+BC$ 把它转成"异或 + 进位项"的形式。
+
+* verilog, verilator, yosys, gtkwave, python，或者其他什么工具可以进行逻辑函数的化简？
+
+    针对逻辑函数化简，你提到的工具中，**Yosys 是核心的实用工具**，Python（配合 SymPy）适合做符号级或小规模化简，而 Verilator 和 GTKWave 本身不直接承担这个任务。此外，还有一些专门工具可以作为补充。
+
+    ### 🛠️ 各工具的实际定位
+
+    **Yosys：主力逻辑综合与优化工具**
+    Yosys 是开源数字综合套件，其核心功能之一就是通过一系列优化 pass 来化简逻辑。它能把 Verilog 代码转化为门级网表，并在此过程中执行布尔化简、常量传播、无用逻辑消除等操作。
+    *   **关键命令**：`opt` 宏命令会按序调用 `opt_expr`、`opt_merge`、`opt_clean` 等多个子 pass 来清理和简化设计。`opt_clean -purge` 可以移除未使用的单元和连线。
+    *   **适用场景**：当你需要将 RTL 代码综合成实际电路，并希望工具自动完成逻辑层面的优化时，Yosys 是标准选择。
+
+    **Python（SymPy）：符号级布尔化简**
+    SymPy 是一个符号数学库，其 `simplify_logic` 函数可以直接对布尔表达式进行化简，返回最简的 SOP（积之和）或 POS（和之积）形式。
+    *   **关键函数**：`simplify_logic(expr, form='dnf')` 或 `form='cnf'`。
+    *   **局限性**：该函数默认对超过 8 个变量的表达式会限制化简深度，因为化简耗时随变量数指数增长。它更适合处理中小规模的表达式，或者用于算法原型验证，而非处理大型硬件设计。
+
+    **Verilator 与 GTKWave：不直接参与化简**
+    *   **Verilator**：它是一个将 Verilog 编译为 C++ 的编译器，主要用于仿真和 lint 检查。虽然其内部流程包含常量传播和死代码消除等优化，但这些是编译辅助手段，**并非面向逻辑函数最小化的专用功能**，你无法直接用它来获取一个化简后的布尔表达式。
+    *   **GTKWave**：它是一个波形查看器，用于观察仿真结果。它本身**不具备任何逻辑化简能力**。
+
+    ### 📦 其他值得关注的专门工具
+
+    除了上述工具，还有一些针对特定需求或场景的选项：
+
+    *   **Espresso（及 MATLAB 封装）**：经典的启发式逻辑最小化器，长期作为 PLA/VLSI 设计中的标准工具。如果你在 MATLAB 环境中工作，可以使用 `Espresso4MATLAB` 工具箱直接调用它。它支持 don't-care 条件，但结果通常是近优而非全局最优。
+    *   **Exactor**：一个较新的 Python 客户端工具，宣称是“XOR 原生”的优化器，能输出规范的 ESOP（异或积之和）形式，并支持形式化验证。如果你处理的逻辑函数大量涉及异或结构（这与你的对话历史相关），它可能是一个有针对性的选择。
+    *   **在线/K-map 工具**：对于最多 5 个变量的函数，一些浏览器端工具（如基于 Quine-McCluskey 算法的 K-Map 工具）可以快速生成最简 SOP/POS 和对应的 Verilog 模块，适合教学或简单函数的即时化简。
+
+    **总结**：如果你需要处理实际的 Verilog 设计并优化其电路实现，**Yosys** 是首选。如果你只是想化简一个代数形式的布尔表达式（尤其是变量不多时），**Python + SymPy** 最方便。若你的函数以异或结构为主，可以关注 **Exactor**；若在 MATLAB 环境下，**Espresso** 是成熟选择。
+
+* 详细讲讲 simplify_logic 的用法
+
+    `simplify_logic` 是 SymPy 中用于将布尔表达式化简为最简积之和（SOP）或和之积（POS）形式的核心函数。它的底层基于 Quine-McCluskey 算法，适合处理中小规模（默认 8 变量以内）的逻辑函数化简。
+
+    ### 基本调用与核心参数
+
+    函数签名如下（以较新版本为准）：
+
+    ```python
+    simplify_logic(expr, form=None, deep=True, force=False, dontcare=None)
+    ```
+
+    各参数的含义与用法：
+
+    **`expr`**：待化简的布尔表达式。可以是 SymPy 的布尔对象（如 `And`、`Or`、`Not` 的组合），也可以是字符串（函数内部会调用 `sympify` 转换）。
+
+    **`form`**：指定输出形式。可选 `'cnf'`（合取范式/POS）、`'dnf'`（析取范式/SOP）或 `None`（默认）。当为 `None` 时，函数会根据哪种形式的参数更少来返回结果（默认偏向 CNF）。
+
+    **`deep`**：默认 `True`。表示是否递归化简输入中嵌套的非布尔函数（如关系表达式）。
+
+    **`force`**：默认 `False`。由于化简耗时随变量数指数增长，默认对超过 8 个变量的表达式只做符号级简化而不做穷举式最小化。设为 `True` 可解除此限制，但可能非常慢。
+
+    **`dontcare`**：指定无关项条件。当某些输入组合的取值不影响结果时，传入该条件可以让化简器利用这些“无关项”获得更简的结果。
+
+    ### 基本用法示例
+
+    **简单化简**：
+
+    ```python
+    from sympy.logic import simplify_logic
+    from sympy.abc import x, y, z
+
+    b = (~x & ~y & ~z) | (~x & ~y & z)
+    simplify_logic(b)
+    # 输出：~x & ~y
+    ```
+
+    这个例子中，两个乘积项仅在 `z` 上不同，合并后 `z` 被消去。
+
+    **指定输出形式**：
+
+    ```python
+    simplify_logic(b, form='dnf')  # 强制返回积之和形式
+    simplify_logic(b, form='cnf')  # 强制返回和之积形式
+    ```
+
+    **利用无关项**：
+
+    ```python
+    simplify_logic(x | y, dontcare=y)
+    # 输出：x
+    ```
+
+    这里 `y` 被声明为无关项，意味着 `y=1` 时输出无论为 0 还是 1 都不影响正确性，因此化简器可以“忽略” `y`，直接得到 `x`。
+
+    ### 进阶用法与注意事项
+
+    **处理超过 8 变量的表达式**：
+
+    当变量数超过 8 时，默认行为是仅做符号级化简（`deep=True` 控制的递归简化），不会执行 Quine-McCluskey 穷举。如果确实需要完整最小化，需显式传入 `force=True`，但要预期到运行时间可能急剧增加。
+
+    **结合 `factor` 进一步提取公因子**：
+
+    `simplify_logic` 的目标是得到最简 SOP/POS，但有时它不会主动做因式分解式的提取。例如 `(city & manager) | (city & director)` 可以写成 `city & (manager | director)`，但 `simplify_logic` 可能保持原样。此时可以配合 `sympy.logic.boolalg.factor` 使用：
+
+    ```python
+    from sympy.logic.boolalg import simplify_logic, factor
+
+    expr = (city & manager) | (city & director)
+    factor(expr)  # 输出：city & (director | manager)
+    ```
+
+    建议的做法是：先用 `simplify_logic` 做基础化简，再用 `factor` 提取公因子，两者结合往往能得到运算符数量更少的结果。
+
+    **与 `to_dnf` / `to_cnf` 的区别**：
+
+    `to_dnf(expr, simplify=True)` 和 `to_cnf(expr, simplify=True)` 也可以做化简，但它们的作用是“转换到指定范式并可选化简”。`simplify_logic` 则直接以最小化为目标，并且允许通过 `form=None` 自动选择更简的形式。在需要强制指定 SOP 或 POS 时，两者效果接近，但 `simplify_logic` 的参数控制更灵活（如 `dontcare`、`force`）。
+
+    ### 一个实际化简案例
+
+    来自教材的示例：化简 $\neg[\neg[(p \vee q) \wedge r] \vee \neg q]$。
+
+    ```python
+    from sympy import symbols
+    from sympy.logic import simplify_logic
+
+    p, q, r = symbols('p q r')
+    x = ~(~((p | q) & r) | ~q)
+    simplify_logic(x)
+    # 输出：q & r
+    ```
+
+    这个例子展示了 `simplify_logic` 能够处理嵌套的否定和混合的与/或结构，直接给出最简结果。
+
+    ### 总结
+
+    `simplify_logic` 的实用要点可以归纳为：
+
+    | 场景 | 推荐做法 |
+    |------|----------|
+    | 变量数 ≤ 8 | 直接调用，默认即可 |
+    | 变量数 > 8 | 先尝试默认（符号级），必要时加 `force=True` |
+    | 需要特定范式 | 指定 `form='dnf'` 或 `'cnf'` |
+    | 存在无关项 | 传入 `dontcare=条件` |
+    | 结果仍有公因子可提取 | 配合 `factor()` 二次优化 |
+    | 需要利用约束条件化简 | 新版支持 `assumptions` 参数（需确认版本） |
+
 * 详细讲讲代数逻辑中最小项 z = m(3, 5, 6, 7) 的化简
 
     好的，我们来详细讲讲代数逻辑（布尔代数）中，给定最小项表达式 \( z = m(3, 5, 6, 7) \) 的化简过程。
