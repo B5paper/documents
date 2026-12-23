@@ -2,6 +2,254 @@
 
 ## cache
 
+* 详细讲讲 awk 中 function 的用法
+
+    # awk 中 function 的用法详解
+
+    awk 的 `function` 用于定义自定义函数，是 awk 编程中实现代码复用和模块化的核心机制。下面从语法、参数、返回值、作用域、递归到实战技巧全面讲解。
+
+    ---
+
+    ## 一、基本语法
+
+    ```awk
+    function 函数名(参数1, 参数2, ...) {
+        函数体
+        return 表达式
+    }
+    ```
+
+    - 关键字 `function` 也可以简写为 `func`（gawk 支持，POSIX 推荐用 `function`）。
+    - 函数定义可以放在 `BEGIN`、`main`、`END` 规则之前或之后，awk 会先解析所有函数定义。
+    - 函数名与变量名共享命名空间，不能与内置函数（如 `length`、`substr`）重名。
+    - 参数列表可以为空：`function foo() { ... }`。
+
+    示例：
+
+    ```awk
+    function max(a, b) {
+        return a > b ? a : b
+    }
+
+    BEGIN {
+        print max(3, 7)   # 输出 7
+    }
+    ```
+
+    ---
+
+    ## 二、参数传递机制（重点）
+
+    awk 的参数传递是 **按值传递**，但有一个特殊点：**数组参数按引用传递**。
+
+    ### 1. 标量参数：按值传递
+
+    ```awk
+    function modify(x) {
+        x = 100
+        print "函数内:", x
+    }
+
+    BEGIN {
+        a = 1
+        modify(a)
+        print "函数外:", a   # 仍然是 1
+    }
+    ```
+
+    函数内修改标量参数不会影响调用方的变量。
+
+    ### 2. 数组参数：按引用传递
+
+    ```awk
+    function fill(arr) {
+        arr["key"] = "value"
+    }
+
+    BEGIN {
+        myarr["x"] = 1
+        fill(myarr)
+        print myarr["key"]   # 输出 value
+    }
+    ```
+
+    数组传入函数后，函数内对数组元素的增删改都会反映到调用方。
+
+    ### 3. 未传参数当作局部变量（重要技巧）
+
+    awk 没有显式的 `local` 关键字。**函数参数列表中，调用时未传入的额外参数会自动成为局部变量**，这是 awk 实现局部变量的惯用法：
+
+    ```awk
+    function process(str,    tmp, i, n) {   # tmp, i, n 是局部变量
+        n = length(str)
+        for (i = 1; i <= n; i++) {
+            tmp = substr(str, i, 1)
+            print tmp
+        }
+    }
+    ```
+
+    约定：**局部变量写在参数列表末尾，用多个空格与正式参数分隔**（空格只是书写习惯，awk 并不区分，但能提高可读性）。调用时只传 `process("abc")`，`tmp/i/n` 就是局部变量。
+
+    ---
+
+    ## 三、返回值
+
+    - `return expr` 返回一个值；函数体执行到末尾没有 `return` 时，返回空值（在数值上下文为 0，字符串上下文为 `""`）。
+    - 可以返回标量，也可以返回数组吗？**awk 函数不能直接返回数组**（POSIX awk 不允许）。要"返回"数组，可以把数组作为参数传入，在函数内填充（利用数组引用传递）。
+
+    ```awk
+    function splitToArray(s, arr,    n, i, parts) {
+        n = split(s, parts, ",")
+        for (i = 1; i <= n; i++)
+            arr[i] = parts[i]
+        return n
+    }
+
+    BEGIN {
+        cnt = splitToArray("a,b,c", result)
+        for (i = 1; i <= cnt; i++) print result[i]
+    }
+    ```
+
+    ---
+
+    ## 四、作用域规则
+
+    - **全局变量**：在函数外定义的变量默认全局；函数内直接使用的变量（未在参数列表中）也是全局变量。
+    - **局部变量**：只能通过在参数列表末尾声明"多余参数"来实现。
+    - 函数内如果给一个全局变量赋值，会修改全局变量——这是常见 bug 来源，所以**函数内用到的临时变量都应放进参数列表**。
+
+    ```awk
+    function bad() {
+        x = 10          # 修改了全局变量 x
+    }
+    function good(    x) {
+        x = 10          # 局部变量 x，不影响外面
+    }
+    ```
+
+    ---
+
+    ## 五、递归
+
+    awk 支持递归，因为每次调用有独立的局部变量空间：
+
+    ```awk
+    function fact(n) {
+        if (n <= 1) return 1
+        return n * fact(n - 1)
+    }
+
+    BEGIN { print fact(5) }   # 120
+    ```
+
+    递归时注意：局部变量要用参数列表声明，否则递归间会互相覆盖。
+
+    ---
+
+    ## 六、函数与内置函数的交互、常见细节
+
+    1. **不能重定义内置函数名**，如 `length`、`index`、`split`。
+    2. **参数个数可以少于定义个数**（未传的成为局部变量），也可以多于定义个数（多余实参被忽略）。
+    3. **调用时不要写 `function` 关键字**：`max(3,7)`，不是 `function max(3,7)`。
+    4. **函数定义中参数间用逗号**；调用时也用逗号。
+    5. **`return` 不带表达式**等价于返回空。
+    6. **函数不能嵌套定义**（不能在函数体内再写 `function`）。
+    7. **数组作为参数时，函数内不能把该参数重新赋值为标量**（会报错），因为参数身份是数组。
+
+    ---
+
+    ## 七、实战示例
+
+    ### 示例 1：字符串反转
+
+    ```awk
+    function reverse(s,    i, r) {
+        r = ""
+        for (i = length(s); i >= 1; i--)
+            r = r substr(s, i, 1)
+        return r
+    }
+
+    BEGIN { print reverse("hello") }   # olleh
+    ```
+
+    ### 示例 2：判断是否为素数
+
+    ```awk
+    function isPrime(n,    i) {
+        if (n < 2) return 0
+        for (i = 2; i * i <= n; i++)
+            if (n % i == 0) return 0
+        return 1
+    }
+
+    BEGIN {
+        for (i = 1; i <= 20; i++)
+            if (isPrime(i)) printf "%d ", i
+        print ""
+    }
+    ```
+
+    ### 示例 3：CSV 字段去空格并统计
+
+    ```awk
+    function trim(s) {
+        gsub(/^[ \t]+|[ \t]+$/, "", s)
+        return s
+    }
+
+    BEGIN { FS = "," }
+    {
+        for (i = 1; i <= NF; i++)
+            $i = trim($i)
+        print $0
+    }
+    ```
+
+    ### 示例 4：数组排序辅助函数（利用 gawk 的 asort，或手写冒泡）
+
+    ```awk
+    function bubbleSort(arr,    n, i, j, t) {
+        n = length(arr)
+        for (i = 1; i < n; i++)
+            for (j = 1; j <= n - i; j++)
+                if (arr[j] > arr[j+1]) {
+                    t = arr[j]; arr[j] = arr[j+1]; arr[j+1] = t
+                }
+    }
+
+    BEGIN {
+        a[1]=5; a[2]=2; a[3]=8; a[4]=1
+        bubbleSort(a)
+        for (i = 1; i <= 4; i++) print a[i]
+    }
+    ```
+
+    ---
+
+    ## 八、易错点小结
+
+    | 易错点 | 说明 |
+    |--------|------|
+    | 忘记声明局部变量 | 函数内的临时变量不写进参数列表，会污染全局变量 |
+    | 以为标量按引用传递 | 标量是按值传递，修改不影响调用方 |
+    | 试图返回数组 | POSIX awk 不支持，需通过参数回填 |
+    | 函数嵌套定义 | 语法不允许 |
+    | 参数列表里用分号或关键字 `local` | awk 没有 `local`，靠"多余参数"实现 |
+    | 递归时局部变量未声明 | 递归各层会共享全局变量导致错误 |
+
+    ---
+
+    ## 九、gawk 扩展（可选）
+
+    - gawk 支持 `@` 间接函数调用：`@funcname(args)`（用字符串变量指定函数名）。
+    - gawk 支持 `func` 简写。
+    - 某些实现允许 `return` 数组，但**不可移植**，POSIX 脚本应避免。
+
+    掌握以上内容，就能在 awk 中熟练使用自定义函数组织复杂的数据处理逻辑。核心口诀：**标量传值、数组传引用、局部变量靠多余参数声明**。
+
 * 详细讲讲 awk 的用法
 
     **awk 详解**
@@ -255,6 +503,8 @@
     awk -v threshold=100 '$3 > threshold { print }' file.txt
     ```
 
+    如果要传多个变量，可以用多个`-v`
+
     **多文件处理：**
 
     ```bash
@@ -289,6 +539,7 @@
     | JSON 处理 | jq |
 
     **核心记忆点：**
+
     1. `pattern { action }` 是基本结构
     2. `$0` 整行，`$1..$NF` 字段，`NR/NF/FS/OFS` 常用变量
     3. `BEGIN/END` 做初始化和汇总

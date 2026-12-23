@@ -4,6 +4,264 @@
 
 ## cache
 
+* 用 always 实现常用的 flip-flop 等模块
+
+    Verilog 中并没有名为 `flip` 的内置门级原语。触发器（flip-flop）在 Verilog 中通常通过 **`always` 块配合边沿敏感事件**来描述，而不是像 `and`、`or` 那样用一条门原语语句直接实例化。
+
+    ### 核心写法：用 `always` 块描述边沿触发
+
+    最基础的 D 触发器写法如下：
+
+    ```verilog
+    module d_ff (
+        input  wire clk,
+        input  wire d,
+        output reg  q
+    );
+        always @(posedge clk) begin
+            q <= d;
+        end
+    endmodule
+    ```
+
+    关键点：
+    *   **`posedge clk`**：表示在时钟上升沿触发。若要下降沿触发，改为 `negedge clk`。
+    *   **`q <= d`**：使用非阻塞赋值。在时序逻辑中，非阻塞赋值能正确模拟多个触发器同时采样的行为。
+    *   **`output reg q`**：被 `always` 块赋值的输出必须声明为 `reg` 类型。
+
+    ### 带异步复位/置位的触发器
+
+    实际硬件通常需要复位信号。异步复位意味着只要复位信号有效，输出立即清零，不受时钟控制。
+
+    ```verilog
+    module d_ff_async_reset (
+        input  wire clk,
+        input  wire rst,
+        input  wire d,
+        output reg  q
+    );
+        always @(posedge clk or posedge rst) begin
+            if (rst)
+                q <= 1'b0;
+            else
+                q <= d;
+        end
+    endmodule
+    ```
+
+    规则：敏感列表中包含 `posedge rst`，且 `if (rst)` 必须放在最前面，优先于时钟事件。
+
+    ### 带同步复位的触发器
+
+    同步复位只在时钟有效沿才生效：
+
+    ```verilog
+    always @(posedge clk) begin
+        if (rst)
+            q <= 1'b0;
+        else
+            q <= d;
+    end
+    ```
+
+    敏感列表只有 `posedge clk`，`rst` 在时钟沿被采样。
+
+    ### 其他类型触发器
+
+    **T 触发器**（翻转）：当 `t` 为 1 时输出取反。
+
+    ```verilog
+    always @(posedge clk) begin
+        if (rst) q <= 1'b0;
+        else if (t) q <= ~q;
+    end
+    ```
+
+    **JK 触发器**：用 `case` 语句描述 `{j, k}` 的四种组合。
+
+    ```verilog
+    always @(posedge clk) begin
+        if (rst) q <= 1'b0;
+        else begin
+            case ({j, k})
+                2'b00: q <= q;      // 保持
+                2'b01: q <= 1'b0;   // 复位
+                2'b10: q <= 1'b1;   // 置位
+                2'b11: q <= ~q;     // 翻转
+            endcase
+        end
+    end
+    ```
+
+    ### 补充：用户自定义原语（UDP）方式
+
+    除了 `always` 块，Verilog 还允许用 **UDP（User-Defined Primitive）** 以真值表形式定义触发器。UDP 是独立于模块的原语，输出只能有一个，时序逻辑的 UDP 需要将输出声明为 `reg` 并在表中包含“当前状态”字段。
+
+    一个边沿 D 触发器的 UDP 示例片段：
+
+    ```verilog
+    primitive edge_d_ff(q, d, clock, clear);
+        output q;
+        reg q;
+        input d, clock, clear;
+        table
+        // d clock clear : q : q+
+           1 (10) 0    : ? : 1;   // 时钟下降沿，d=1 → q=1
+           0 (10) 0    : ? : 0;   // 时钟下降沿，d=0 → q=0
+           ? ?    1    : ? : 0;   // clear=1 → q=0
+        endtable
+    endprimitive
+    ```
+
+    不过在日常 RTL 设计中，`always` 块写法更直观、更常用，UDP 多用于库模型或特殊行为建模。
+
+* 详细讲讲 verilog 中 and 等门的语法
+
+    Verilog 中 `and` 等门级原语（primitive）的语法核心是：**输出端口必须放在端口列表的第一位，后面跟任意数量的输入端口**。`and` 属于多输入门，输入数量可以任意（2 个及以上），但输出只有 1 个。
+
+    ### 基本语法格式
+
+    多输入门（`and`、`nand`、`or`、`nor`、`xor`、`xnor`）的调用格式为：
+
+    ```verilog
+    门类型 [实例名] (输出, 输入1, 输入2, ..., 输入N);
+    ```
+
+    其中方括号 `[实例名]` 是可选的。例如：
+
+    ```verilog
+    and A1 (out, in1, in2);        // 带实例名
+    and (out2, a, b, c);           // 省略实例名，三输入与门
+    ```
+
+    ### 关键规则
+
+    **1. 端口顺序：输出在前**
+
+    与模块实例化不同，Verilog 内建门原语的端口列表**第一个永远是输出**，其余全部是输入。这是最容易出错的地方。
+
+    **2. 输入数量灵活**
+
+    `and`、`or`、`xor` 等门可以有任意多个标量输入。例如一个四输入与门：
+
+    ```verilog
+    and (y, a, b, c, d);
+    ```
+
+    **3. `buf` 和 `not` 是例外**
+
+    `buf` 和 `not` 属于多输出门：**输入只有 1 个，输出可以有多个**。语法为：
+
+    ```verilog
+    buf  (out1, out2, ..., in);
+    not  (out1, out2, ..., in);
+    ```
+
+    例如：
+
+    ```verilog
+    not (n1, n2, a);   // 一个输入 a，两个反相输出 n1、n2
+    ```
+
+    ### 同一语句声明多个门
+
+    可以在一条语句中用逗号分隔，连续实例化多个同类型门：
+
+    ```verilog
+    and A1 (out1, a, b),
+        A2 (out2, c, d),
+        A3 (out3, e, f);
+    ```
+
+    ### 门延迟语法
+
+    可以在门类型和实例名之间用 `#` 指定延迟。延迟值可以是一个、两个或三个：
+
+    | 延迟个数 | 含义 |
+    |---|---|
+    | `#(d)` | 上升、下降、关断延迟均为 d |
+    | `#(d1, d2)` | 上升延迟 d1，下降延迟 d2，关断延迟取两者较小值 |
+    | `#(d1, d2, d3)` | 上升 d1，下降 d2，关断 d3 |
+
+    示例：
+
+    ```verilog
+    and #5 A1 (out, in1, in2);           // 所有延迟为 5
+    and #(2, 5) A2 (out2, in1, in2);     // 上升 2，下降 5
+    nor #(4, 6, 3) N1 (out3, a, b);      // 上升 4，下降 6，关断 3
+    ```
+
+    如果不指定延迟，默认所有延迟为 0。
+
+    ### 四值逻辑行为
+
+    Verilog 门级原语按四值逻辑（`0`、`1`、`x`、`z`）仿真。以 `and` 门为例：
+
+    - 只要有一个输入为 `0`，输出必为 `0`（即使其他输入为 `x` 或 `z`）。
+    - 所有输入均为 `1` 时，输出为 `1`。
+    - 其余情况（如输入含 `x` 或 `z` 且没有 `0`），输出为 `x`。
+
+    ### 完整示例
+
+    一个二选一多路选择器的门级描述：
+
+    ```verilog
+    module mux21 (output q, input sel, a, b);
+        wire selbar, a1, a2;
+
+        not (selbar, sel);
+        and (a1, selbar, a);
+        and (a2, sel, b);
+        or  (q, a1, a2);
+    endmodule
+    ```
+
+    这里 `not`、`and`、`or` 均省略了实例名，端口顺序严格遵循“输出在前、输入在后”。
+
+    * 那么 and 等门有 clk, 异步 reset 功能吗
+
+        没有。`and`、`or`、`not` 等门级原语**没有 `clk`、异步复位这类功能**。
+
+        ### 本质区别
+
+        门级原语描述的是**组合逻辑**：输出只取决于当前输入值，没有内部状态，也不存在"时钟沿"或"复位"的概念。它们的端口列表就是"输出 + 输入"，仅此而已。`and` 门不会记住上一刻的值，也无法被 `clk` 触发。
+
+        而 `clk`、异步复位属于**时序逻辑**的范畴，需要存储元件（触发器/锁存器）才能实现。Verilog 中这类功能通过 `always` 块（`posedge clk`、`posedge rst`）来描述，而不是靠门原语。
+
+        ### 为什么门原语加不了 clk/reset
+
+        - **门原语是内建组合元件**：`and` 的定义就是"所有输入为 1 时输出 1"，没有状态位可以保存，也没有边沿检测机制。
+        - **门原语的端口语义固定**：第一个端口是输出，其余都是输入，全部参与组合求值。你写 `and (q, clk, rst, d)` 并不会得到"带复位和时钟的与门"，而只是一个四输入组合与门，`clk` 和 `rst` 会被当作普通逻辑输入参与与运算。
+        - **复位需要存储**：异步复位的含义是"复位有效时把状态强制清零"，前提是存在一个可被清零的存储状态。组合门没有状态，自然无从复位。
+
+        ### 如果想用门级方式搭出带复位的触发器
+
+        可以用门原语手工搭建，但必须引入**反馈回路**来形成存储（例如交叉耦合的 `nand` 门构成 SR 锁存器），再配合时钟门控。这属于门级网表层面的手工构造，写法繁琐且容易产生竞争冒险。例如用两个交叉耦合的 `nand` 门构成基本锁存器：
+
+        ```verilog
+        wire q, qbar;
+        nand (q,    qbar, s);
+        nand (qbar, q,    r);
+        ```
+
+        但这只是锁存器，要变成边沿触发器还需要主从结构或多级门控，且复位、时钟都要自己用门电路实现。实际设计中几乎不会这样做，而是直接用 `always @(posedge clk or posedge rst)` 描述，由综合工具映射到标准单元库里的触发器。
+
+        ### 总结
+
+        | 特性 | 门级原语（`and`/`or`/`not`…） | `always` 块时序描述 |
+        |---|---|---|
+        | 逻辑类型 | 组合逻辑 | 可描述时序逻辑 |
+        | 内部状态 | 无 | 有（触发器/锁存器） |
+        | `clk` 边沿触发 | 不支持 | 支持（`posedge`/`negedge`） |
+        | 异步复位 | 不支持 | 支持（敏感列表加 `posedge rst`） |
+        | 端口语义 | 输出在前，其余为输入 | 由敏感列表和赋值决定 |
+
+        所以结论很明确：**门原语本身不具备时钟和异步复位能力；这些功能必须通过 `always` 块或手工门级反馈网络来实现。**
+
+* 在 generate for 中可以放心使用 if / else，如果一个信号被多次赋值，verilator 会报警告：
+
+    > Bit [7] of signal 'prod' have multiple combinational drivers. This can cause performance degradation.
+
 * 详细讲讲 verilog 中的 indexed part-select
  
 	V重要。对于同步时序电路，上升沿和下降沿不是等价事件。
