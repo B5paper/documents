@@ -4,6 +4,331 @@
 
 ## cache
 
+* 74ls85 四位数字比较器的用法，4-bit 比较器的设计，怎么构成多位二进制数比较电路
+
+* 比较器
+
+    比较器可以比较两个 1-bit 逻辑变量的大小、相等情况
+
+    ![二进制比器真值表](pics/pic_6.png)
+
+    由此可写出逻辑表达式：
+
+    $$(X > Y) = X \cdot (\sim Y)$$
+
+    $$(X < Y) = (\sim X) \cdot Y$$
+
+    $$(X = Y) = (\sim X) \cdot (\sim Y) + X \cdot Y$$
+
+* 书上 144 页说 8 位乘法器可以由 2 个 4 位乘法器构成，再加上一个超前进位模块。但是问了 ai 后，ai 说 8 位乘法器要么由 4 个 4 位乘法器构成，要么用 2 个 8-bit-A-4-bit-B 的乘法器构成J。
+
+* 在 verilog 的 generate for 中，我生成了许多加法器 ADD adder()，但是其中一些加法器的输出会连接到另一些加法器的输入，该怎么表示
+
+    在 `generate for` 中，如果某些加法器的输出要连接到另一些加法器的输入，关键是要**用数组或二维信号来保存所有实例的输入/输出**，然后通过索引建立连接。下面给出几种常见写法。
+
+    ---
+
+    ## 1. 基本做法：用 wire 数组保存每个实例的输入输出
+
+    假设生成 `N` 个加法器，每个加法器有 `WIDTH` 位输入 `a, b` 和输出 `sum`。用数组：
+
+    ```verilog
+    localparam N     = 8;
+    localparam WIDTH = 16;
+
+    wire [WIDTH-1:0] a   [0:N-1];
+    wire [WIDTH-1:0] b   [0:N-1];
+    wire [WIDTH-1:0] sum [0:N-1];
+
+    genvar i;
+    generate
+        for (i = 0; i < N; i = i + 1) begin : gen_add
+            ADD #(.WIDTH(WIDTH)) adder (
+                .a   (a[i]),
+                .b   (b[i]),
+                .sum (sum[i])
+            );
+        end
+    endgenerate
+    ```
+
+    注意：Verilog-2001 中 `wire [WIDTH-1:0] a [0:N-1];` 是**非打包数组（unpacked array）**，可以按 `a[i]` 索引，但不能整体赋值。SystemVerilog 中同样支持。
+
+    ---
+
+    ## 2. 把第 i 个的输出接到第 i+1 个的输入
+
+    如果要求 `sum[i]` 接到下一个加法器的 `a[i+1]`，有两种写法。
+
+    ### 写法 A：在 generate 内部用条件判断连接
+
+    ```verilog
+    genvar i;
+    generate
+        for (i = 0; i < N; i = i + 1) begin : gen_add
+            wire [WIDTH-1:0] a_in;
+            wire [WIDTH-1:0] b_in;
+
+            // 第 0 个的 a 接外部输入，其余接前一个的 sum
+            if (i == 0) begin : gen_first
+                assign a_in = a0;          // 外部输入
+            end else begin : gen_chain
+                assign a_in = sum[i-1];    // 前一个加法器的输出
+            end
+
+            assign b_in = b[i];
+
+            ADD #(.WIDTH(WIDTH)) adder (
+                .a   (a_in),
+                .b   (b_in),
+                .sum (sum[i])
+            );
+        end
+    endgenerate
+    ```
+
+    这里 `sum[i-1]` 在 `i>0` 时引用是合法的，因为 `sum` 是数组，`genvar` 在展开时是常量索引。
+
+    ### 写法 B：先生成所有实例，再用 assign 连接（更清晰）
+
+    ```verilog
+    genvar i;
+    generate
+        for (i = 0; i < N; i = i + 1) begin : gen_add
+            ADD #(.WIDTH(WIDTH)) adder (
+                .a   (a[i]),
+                .b   (b[i]),
+                .sum (sum[i])
+            );
+        end
+    endgenerate
+
+    // 在 generate 外部连接
+    assign a[0] = a0;                  // 第一个接外部输入
+    generate
+        for (i = 1; i < N; i = i + 1) begin : gen_chain
+            assign a[i] = sum[i-1];    // 后面每个接前一个输出
+        end
+    endgenerate
+    ```
+
+    这种写法把"实例化"和"互连"分开，可读性更好，也避免了在 generate 块内混合条件实例化。
+
+    ---
+
+    ## 3. 更一般的拓扑（任意连接关系）
+
+    如果连接关系不是简单的链式，而是任意映射，可以用一个**索引映射数组**在 generate 里做多路选择：
+
+    ```verilog
+    // 例如：每个加法器的 a 输入来自 src_idx[i] 指定的 sum
+    localparam integer SRC [0:N-1] = '{0, 0, 1, 2, 1, 4, 3, 6}; // SystemVerilog
+
+    generate
+        for (i = 0; i < N; i = i + 1) begin : gen_add
+            if (SRC[i] < 0)
+                assign a[i] = a0;               // 外部输入
+            else
+                assign a[i] = sum[SRC[i]];      // 来自某个加法器输出
+        end
+    endgenerate
+    ```
+
+    Verilog-2001 不支持数组初始化列表 `'{...}`，可以用 `localparam` 的 `case` 函数或直接写 `assign` 语句表。
+
+    ---
+
+    ## 4. 注意事项
+
+    1. **不能对数组元素在 generate 内用多个 driver**。每个 `a[i]` 只能由一个 `assign` 或一个端口驱动。
+    2. **组合逻辑链**：如果形成 `sum[0] -> a[1] -> sum[1] -> a[2] ...` 的长链，综合后是纯组合路径，注意时序。需要流水线时要在中间插寄存器。
+    3. **SystemVerilog 更简洁**：可以用 `logic [WIDTH-1:0] sum [N];` 和 `always_comb`/`assign` 配合，且支持 `for` 内直接写 `sum[i-1]`。
+    4. **避免在 generate 内声明与外部同名的 wire**：如写法 A 中的 `a_in` 在 `gen_add[i]` 作用域内是局部的，层次名为 `gen_add[i].a_in`，不会冲突。
+
+    ---
+
+    ## 5. 完整可综合示例（链式累加）
+
+    ```verilog
+    module chain_add #(
+        parameter N     = 8,
+        parameter WIDTH = 16
+    )(
+        input  wire [WIDTH-1:0] a0,
+        input  wire [WIDTH-1:0] b [0:N-1],
+        output wire [WIDTH-1:0] sum [0:N-1]
+    );
+
+        wire [WIDTH-1:0] a_in [0:N-1];
+
+        genvar i;
+        generate
+            for (i = 0; i < N; i = i + 1) begin : gen_add
+                ADD #(.WIDTH(WIDTH)) adder (
+                    .a   (a_in[i]),
+                    .b   (b[i]),
+                    .sum (sum[i])
+                );
+            end
+        endgenerate
+
+        assign a_in[0] = a0;
+        generate
+            for (i = 1; i < N; i = i + 1) begin : gen_chain
+                assign a_in[i] = sum[i-1];
+            end
+        endgenerate
+
+    endmodule
+    ```
+
+    核心思想：**用数组保存所有实例端口，generate 只负责实例化，互连用独立的 assign（或 generate 内的条件 assign）按索引完成**。这样既符合 Verilog 的驱动规则，也便于综合工具展开。
+
+* 详细讲讲进位节省乘法器中的超前进位加法器是怎么设计出来的？
+
+    在进位节省乘法器（Carry-Save Multiplier）中，超前进位加法器（CLA）并非用于压缩部分积，而是作为**最后一级加法器**，负责把进位保存阵列输出的“部分和”与“部分进位”合并成最终乘积。它的设计核心是：**用“进位产生/传播”的并行逻辑，替代逐位串行传递，从而消除最后一步的进位链延迟**。
+
+    ### 为什么最后一级必须用 CLA
+
+    进位节省乘法器的中间阶段使用进位保存加法器（CSA）。CSA 的特点是：三个输入、两个输出（和与进位），它**不立即传播进位**，而是把进位“存”下来留给下一级处理。这样，部分积的压缩可以高速进行，延迟只取决于 CSA 级数，与位宽无关。
+
+    但压缩到最后，必然剩下两个数：一个部分和向量，一个部分进位向量（已左移一位）。这两个数必须真正相加，才能得到最终乘积。如果这里用行波进位加法器，进位要从最低位一路传到最高位，延迟与位宽成正比，会把前面 CSA 节省的时间全部吃掉。因此，最后一级必须换用能并行计算进位的 CLA。
+
+    ### CLA 的基本设计原理
+
+    CLA 的出发点是全加器的进位递推公式。对于第 \(i\) 位，进位 \(C_i\) 可以写成：
+
+    \[
+    C_i = G_i + P_i \cdot C_{i-1}
+    \]
+
+    其中 \(G_i = X_i \cdot Y_i\) 称为**进位产生**（Generate），\(P_i = X_i + Y_i\) 称为**进位传播**（Propagate）。这个公式的含义是：第 \(i\) 位要么自己产生一个进位（\(G_i=1\)），要么把低位来的进位传播过去（\(P_i=1\) 且 \(C_{i-1}=1\)）。
+
+    如果逐位代入，进位会形成一条很长的链。CLA 的做法是**把递推式展开**，让每一位的进位直接由所有低位的 \(G\)、\(P\) 以及初始进位 \(C_0\) 并行算出。例如：
+
+    \[
+    C_1 = G_0 + P_0 C_0
+    \]
+    \[
+    C_2 = G_1 + P_1 G_0 + P_1 P_0 C_0
+    \]
+    \[
+    C_3 = G_2 + P_2 G_1 + P_2 P_1 G_0 + P_2 P_1 P_0 C_0
+    \]
+
+    这样，每一位的进位不再等待前一位，而是通过多输入与门、或门直接生成。代价是逻辑门扇入随位数增加而变大，所以实际设计通常**分组分级**：组内用 CLA，组间再用一层 CLA 合并。
+
+    ### 在乘法器中的具体设计要点
+
+    **1. 位宽与分组**
+
+    乘法器最后一级 CLA 的位宽通常等于乘积位宽（或略少，因为最低几位可能直接来自部分积）。直接做一个 32 位或 64 位的扁平 CLA 不现实，因为高位进位公式的与门扇入会大到无法实现。工程上采用**4 位一组**的分级结构：每组内部用 4 位 CLA 算出组内进位，同时产生该组的**组进位产生信号 \(G_k\)** 和**组进位传播信号 \(P_k\)**；第二级 CLA 用这些组信号算出各组之间的进位，再送回各组内部完成求和。
+
+    **2. 输入来源的特殊性**
+
+    与普通加法器不同，CLA 在这里的两个输入不是任意操作数，而是 CSA 树压缩后的**部分和（Sum）**与**部分进位（Carry）**。部分进位在进入 CLA 之前已经左移了一位（权重加倍），所以 CLA 的某一位输入可能来自 CSA 输出的不同位。设计时需要按照权重对齐，不能简单地把两个向量按位直连。
+
+    **3. 进位输入的处理**
+
+    乘法器可能有符号位修正、取补操作或舍入需求，这些常转化为 CLA 的进位输入 \(C_{in}\)。例如在 Booth 乘法器中，负部分积的“加 1”操作可以被合并到 CLA 的进位输入或 CSA 的进位输入中，而不必单独增加一级加法。这意味着 CLA 的 \(C_0\) 往往不是固定为 0，而是受控制信号驱动。
+
+    **4. 与 CSA 树的衔接**
+
+    典型的进位节省乘法器结构是：部分积生成 → CSA 树（3-2 或 4-2 压缩）→ 最终 CLA。CSA 树把大量部分积压缩到只剩两个向量，CLA 只做一次真正的进位传播加法。这样，整个乘法器的关键路径是“CSA 树延迟 + CLA 延迟”，而 CLA 的延迟大致与位宽的对数成正比（分级结构），远小于行波进位的线性延迟。
+
+    ### 一个简化的设计流程
+
+    1. **确定最终 CLA 位宽**：根据乘积位宽和 CSA 树输出向量的对齐方式确定。
+    2. **划分 CLA 组**：通常 4 位一组，组数 = 位宽 / 4。
+    3. **组内逻辑**：对每组计算各位的 \(G_i\)、\(P_i\)，用展开公式算出组内进位和组 \(G_k\)、\(P_k\)。
+    4. **组间逻辑**：用第二级 CLA 根据各组 \(G_k\)、\(P_k\) 和全局 \(C_{in}\) 算出组进位。
+    5. **求和**：把组进位送回各组，与 \(P_i\)（或半加和）异或得到最终和位。
+    6. **处理特殊控制**：把符号修正、取补加 1 等需求映射到 \(C_{in}\) 或 CSA 级，避免在 CLA 后追加额外延迟。
+
+    总结来说，进位节省乘法器中的 CLA 是“收尾者”：CSA 树负责高速压缩、不传播进位，CLA 负责在最后一步用并行逻辑一次性完成进位传播。它的设计本质上是**用逻辑复杂度换取延迟的确定性**，使乘法器的总延迟不随位宽线性恶化。
+
+* verilog 中，不使用 wire 变量作为中间变量，直接写输入和输出的连线，基本是不可能的。因为要连线的模块，可能还没创建出来.
+
+    比如要写模块 A 的 out 连线，到 B 的 in，此时 B 模块可能在 generate for 中创建，或者还没创建出来。
+
+* generate for 中有两层 for，该怎么使用  block name 索引到里面创建的实例？
+
+    两层 `for` 的 generate 块中，索引实例的关键在于：**必须使用编译期常量（genvar 或 parameter）来索引，不能用运行时的 `int` 循环变量**。如果内层也用了 generate `for`，层次路径会形成类似 `outer[0].inner[1].inst` 的嵌套结构。
+
+    ### 命名 generate 块是前提
+
+    只有给 `begin` 块起了名字，里面的实例才能被外部层次引用访问。例如：
+
+    ```verilog
+    genvar i, j;
+    generate
+      for (i = 0; i < 2; i++) begin : outer
+        for (j = 0; j < 3; j++) begin : inner
+          my_mod u_inst ();
+        end
+      end
+    endgenerate
+    ```
+
+    展开后，每个实例的完整层次路径是：
+
+    ```text
+    outer[0].inner[0].u_inst
+    outer[0].inner[1].u_inst
+    outer[0].inner[2].u_inst
+    outer[1].inner[0].u_inst
+    ...
+    ```
+
+    ### 正确索引方式：用 genvar 或常量
+
+    要访问某个具体实例，索引必须是常量表达式。例如：
+
+    ```verilog
+    // 正确：索引是字面量
+    assign outer[0].inner[1].u_inst.sig = 1'b1;
+
+    // 正确：索引是 genvar（在另一个 generate 块中使用）
+    genvar a, b;
+    generate
+      for (a = 0; a < 2; a++) begin : access_outer
+        for (b = 0; b < 3; b++) begin : access_inner
+          initial outer[a].inner[b].u_inst.sig = 1'b1;
+        end
+      end
+    endgenerate
+    ```
+
+    ### 常见错误：用运行时 `int` 循环索引
+
+    下面这种写法**会报错**，因为 `i` 是过程块里的运行时变量，而 generate 块的层次名在编译/展开阶段就已固定：
+
+    ```verilog
+    // 错误：i 是运行时变量，不能用于索引 generate 块
+    initial begin
+      for (int i = 0; i < 2; i++) begin
+        outer[i].inner[0].u_inst.sig = 1'b1;  // 非法
+      end
+    end
+    ```
+
+    ### 如果确实需要“批量动态访问”
+
+    有两种变通思路：
+
+    1. **把访问逻辑也放进 generate 块**：用 genvar 展开所有调用，每个调用都是静态路径。
+    2. **改用模块数组而非 generate 块**：如果实例之间完全同构，可以实例化模块数组（如 `my_mod u_inst[1:0][2:0]();`），模块数组支持用运行时变量索引，但 generate 块产生的层次结构不支持。
+
+    ### 嵌套两层时的路径写法
+
+    对于两层 generate `for`，索引时逐层写清楚即可：
+
+    ```text
+    <外层块名>[外层索引].<内层块名>[内层索引].<实例名>
+    ```
+
+    例如 `outer[1].inner[2].u_inst`。如果内层没有命名，内层块会由工具自动生成名字（如 `genblk1[0]`），但可读性和可移植性差，建议始终显式命名。
+
 * 用 always 实现常用的 flip-flop 等模块
 
     Verilog 中并没有名为 `flip` 的内置门级原语。触发器（flip-flop）在 Verilog 中通常通过 **`always` 块配合边沿敏感事件**来描述，而不是像 `and`、`or` 那样用一条门原语语句直接实例化。
