@@ -2,6 +2,42 @@
 
 ## cache
 
+* df -h | grep xxx 的时候，不显示表头，我无法知道每一列的含义。如何才能显示表头
+
+    grep 会把表头也过滤掉，因此只需在管道中额外保留第一行：
+
+    df -h | sed -n '1p;/xxx/p'
+
+    其中 1p 打印表头，/xxx/p 打印匹配项。
+
+    如果 xxx 是固定字符串，可以使用：
+
+    df -h | awk 'NR == 1 || index($0, "xxx")'
+
+    GNU df 还可以直接指定要显示的列名，再保留表头：
+
+    df -h --output=source,size,used,avail,pcent,target | awk 'NR == 1 || /xxx/'
+
+    对应列的含义依次是：文件系统、总容量、已用容量、可用容量、使用率、挂载点。
+
+    用 awk 替代 grep:
+
+    awk 'NR==1 || /xxx/'
+
+    NR==1 表示第一行无条件输出（表头），/xxx/ 表示后续行匹配 xxx 才输出。
+
+    对于文件可以使用：
+
+    { head -n 1; grep xxx; } < file
+
+	关键点
+
+		head -n 1 读走第一行（表头）
+
+		后面的 grep xxx 从剩余内容继续读，所以不会重复匹配表头
+
+		必须用 { ...; } 或子 shell ( ... ) 把两条命令包起来，让它们共享同一个标准输入
+
 * grep -o '[^/]*$' <<< "/tmp/dir/target"
     详细讲讲这行命令的作用
 
